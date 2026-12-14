@@ -76,8 +76,7 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
 }
 
 fn help_text() -> String {
-    format!(
-        "agfix — Antigravity CLI region-gate patcher\n\n\
+    "agfix — Antigravity CLI region-gate patcher\n\n\
          Usage: agfix <command> [options]\n\nCommands:\n  \
          detect     Locate agy.exe and report version/patch state\n  \
          patch      Apply same-length rename patch (backup taken)\n  \
@@ -91,19 +90,6 @@ fn help_text() -> String {
          --force-kill   Stop running agy processes before patching\n  \
          --geo          diagnose: also look up exit country\n  \
          --text PATH    diagnose: read pasted agy output from file\n  \
-         --set          endpoint: set CLOUD_CODE_URL",
-    )
-}
-
-impl Args {
-    #[allow(dead_code)]
-    pub fn default() -> Args {
-        Args {
-            command: Command::Status,
-            file: None,
-            force_kill: false,
-            geo: false,
-            text: None,
-        }
-    }
+         --set          endpoint: set CLOUD_CODE_URL"
+        .to_string()
 }

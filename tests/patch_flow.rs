@@ -1,6 +1,5 @@
 //! Integration tests for the patch flow (Task 5).
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -101,6 +100,37 @@ fn partially_patched_refuses() {
     std::fs::write(&target, data).unwrap();
     let err = agfix::apply::run_patch(&target, false).unwrap_err();
     assert!(err.to_lowercase().contains("partial") || err.to_lowercase().contains("ambiguous"), "got: {err}");
+    unsafe { std::env::remove_var("AGFIX_HOME") };
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn patch_writes_journal_and_status_detects_update() {
+    let _g = ENV_LOCK.lock().unwrap();
+    let home = setup_home("journal");
+    let target = home.join("agy.exe");
+    write_fixture(&target);
+
+    agfix::apply::run_patch(&target, false).unwrap();
+
+    // Production run_patch must append the journal entry itself
+    // (review I-1: previously only tests hand-wrote it, so update
+    // detection never fired in real use).
+    let entries = agfix::journal::read_all();
+    let patches: Vec<_> = entries.iter().filter(|e| e.action == "patch").collect();
+    assert_eq!(patches.len(), 1, "expected one journal entry, got {entries:?}");
+    assert_eq!(patches[0].file, target.display().to_string());
+    let data = std::fs::read(&target).unwrap();
+    assert_eq!(patches[0].sha_after, agfix::digests::bytes_sha256(&data));
+
+    // Simulate an auto-update replacing the binary → status must demand
+    // a re-patch (the whole point of the journal entry).
+    let mut updated = fixture_bytes();
+    updated.extend_from_slice(b"\x00build-2\x00");
+    std::fs::write(&target, &updated).unwrap();
+    let report = agfix::status::run(&target);
+    assert!(report.contains("re-patch required"), "report: {report}");
+
     unsafe { std::env::remove_var("AGFIX_HOME") };
     let _ = std::fs::remove_dir_all(&home);
 }

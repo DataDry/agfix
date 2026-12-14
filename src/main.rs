@@ -60,16 +60,12 @@ fn dispatch(args: &Args) -> Result<String, String> {
                 None => agfix::paths::agy_exe().ok_or_else(|| "agy.exe not found on PATH or in %LOCALAPPDATA%\\agy\\bin — use --file".to_string())?,
             };
             let mut out = format!("agy.exe: {}\n", target.display());
-            if let Ok(data) = std::fs::read(&target) {
-                if let Some(v) = agfix::digests::go_version(&data) {
-                    out.push_str(&format!("go: {v}\n"));
-                }
+            if let Some(v) = std::fs::read(&target).ok().and_then(|d| agfix::digests::go_version(&d)) {
+                out.push_str(&format!("go: {v}\n"));
             }
             out.push_str(&agfix::status::run(&target));
             Ok(out)
         }
-        // Remaining commands land in later tasks.
-        _ => Err(format!("not implemented yet: {:?}", args.command)),
     }
 }
 

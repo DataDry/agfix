@@ -1,11 +1,15 @@
-//! Patch application: plan, backup, atomic write, journal hook (IO layer).
+//! Patch application: plan, backup, atomic write, journal entry (IO layer).
 
 use crate::digests;
+use crate::journal;
 use crate::patch::{count, replace_all_same_len};
 use crate::paths;
 use crate::state::{self, State};
 use std::io::{Read, Write};
 use std::path::Path;
+
+#[cfg(test)]
+mod apply_tests;
 
 pub const FROM_INELIGIBLE: &[u8] = b"ineligible";
 pub const TO_INELIGIBLE: &[u8] = b"inexigible";
@@ -39,63 +43,99 @@ pub fn plan_for(data: &[u8]) -> Result<Plan, String> {
     }
 }
 
-/// Write patched bytes atomically: backup original, temp+rename in same dir.
-/// Returns the sha256 of the original file. On Windows sharing violations
-/// (file locked by a running agy), returns Err with a "close agy" hint.
+/// Write patched bytes atomically: verified backup of the original, then
+/// temp+rename in the target dir. On Windows a running agy locks the image
+/// and the rename fails with an error decorated by `lock_hint`.
 pub fn write_patched(path: &Path, data: &[u8], original_sha: &str) -> std::io::Result<()> {
     paths::ensure_dirs()?;
     let backup_dir = paths::backups_dir().join(original_sha);
     std::fs::create_dir_all(&backup_dir)?;
     let backup = backup_dir.join("agy.exe.orig");
-    if !backup.exists() {
-        copy_file(path, &backup)?;
+
+    // Never trust exists() alone: a truncated backup left by an interrupted
+    // earlier run would later destroy the target during unpatch. The backup
+    // must hash to its directory-name sha (review findings I-2/M-6).
+    if !backup_matches(&backup, original_sha) {
+        copy_file_verified(path, &backup_dir, original_sha)?;
     }
 
     let dir = path.parent().unwrap_or(Path::new("."));
     let tmp = dir.join(format!(".agfix-tmp-{}.tmp", std::process::id()));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    match replace_file(&tmp, path) {
-        Ok(()) => {}
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(lock_hint(e));
-        }
+    if let Err(e) = write_all_synced(&tmp, data) {
+        let _ = std::fs::remove_file(&tmp); // no orphaned multi-hundred-MB temps (M-7)
+        return Err(e);
     }
 
+    // meta.json before the rename: unpatch matches backups against the
+    // *current* file sha, so a meta left behind for an unpatched target is
+    // harmless; removing it on failure keeps things tidy (M-5).
     let patched_sha = digests::bytes_sha256(data);
     let meta = serde_json::json!({ "patched_sha": patched_sha, "ts": now_ts() });
-    std::fs::write(backup_dir.join("meta.json"), serde_json::to_string_pretty(&meta).unwrap())?;
+    let meta_path = backup_dir.join("meta.json");
+    if let Err(e) = std::fs::write(&meta_path, serde_json::to_string_pretty(&meta).unwrap()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    if let Err(e) = replace_file(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&meta_path);
+        return Err(lock_hint(e));
+    }
     Ok(())
 }
 
-fn lock_hint(e: std::io::Error) -> std::io::Error {
-    // ERROR_SHARING_VIOLATION (32) / ERROR_LOCK_VIOLATION (33) surface as
-    // ErrorKind::Other on Windows; append guidance for those.
-    if e.raw_os_error() == Some(32) || e.raw_os_error() == Some(33) {
-        std::io::Error::new(
+fn backup_matches(backup: &Path, expected_sha: &str) -> bool {
+    backup.is_file()
+        && digests::file_sha256(backup).map(|s| s == expected_sha).unwrap_or(false)
+}
+
+/// Copy `from` into backup_dir under a temp name, verify its sha256 equals
+/// `expected_sha`, then rename into place. A file that changes between the
+/// initial read and the copy fails verification loudly instead of silently
+/// producing a wrong backup (M-6).
+fn copy_file_verified(from: &Path, backup_dir: &Path, expected_sha: &str) -> std::io::Result<()> {
+    let tmp = backup_dir.join(format!(".agfix-copy-{}.tmp", std::process::id()));
+    let res = (|| -> std::io::Result<()> {
+        copy_file(from, &tmp)?;
+        let sha = digests::file_sha256(&tmp)?;
+        if sha != expected_sha {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "backup copy verification failed: copied {sha}, expected {expected_sha} (file changed during patch?)"
+                ),
+            ));
+        }
+        std::fs::rename(&tmp, backup_dir.join("agy.exe.orig"))?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Windows fails rename/delete of a running executable image with
+/// ERROR_ACCESS_DENIED (5); plain open handles produce sharing/lock
+/// violations (32/33). All three mean "something holds this file" —
+/// decorate each with guidance (review I-4: error 5 was missed).
+pub fn lock_hint(e: std::io::Error) -> std::io::Error {
+    match e.raw_os_error() {
+        Some(5) | Some(32) | Some(33) => std::io::Error::new(
             e.kind(),
             format!("{e} — close agy (or any process holding the file) and retry, or use --force-kill"),
-        )
-    } else {
-        e
+        ),
+        _ => e,
     }
 }
 
-/// Rename tmp over dst, replacing dst if it exists (Windows-safe via remove+rename).
+/// Rename tmp over dst. std::fs::rename uses MoveFileExW(MOVEFILE_REPLACE_EXISTING)
+/// on Windows and rename(2) on Unix — both atomically replace an existing dst.
+/// The old remove+rename fallback was based on a false premise: it masked the
+/// real error and opened a window where dst was gone (review I-3).
 fn replace_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
-    match std::fs::rename(tmp, dst) {
-        Ok(()) => Ok(()),
-        Err(_e) if dst.exists() => {
-            // Windows: rename over existing file fails; remove then rename.
-            std::fs::remove_file(dst)?;
-            std::fs::rename(tmp, dst)
-        }
-        Err(e) => Err(e),
-    }
+    std::fs::rename(tmp, dst)
 }
 
 fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -113,18 +153,73 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn write_all_synced(tmp: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(tmp)?;
+    f.write_all(data)?;
+    f.sync_all()
+}
+
 fn now_ts() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     format!("unix:{s}")
 }
 
-/// Full patch orchestration: read → plan → write → (journal appended by caller/main).
-pub fn run_patch(target: &Path, _force_kill: bool) -> Result<String, String> {
+/// Kill running agy.exe processes for --force-kill; returns the count killed.
+/// Uses tasklist/taskkill so no extra dependencies are needed (review I-7:
+/// the flag used to be accepted and then silently ignored).
+fn kill_agy_processes() -> usize {
+    let out = match std::process::Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq agy.exe", "/FO", "CSV", "/NH"])
+        .output()
+    {
+        Ok(o) if o.status.success() => o.stdout,
+        _ => return 0,
+    };
+    let mut killed = 0;
+    for pid in parse_tasklist_pids(&String::from_utf8_lossy(&out)) {
+        let ok = std::process::Command::new("taskkill")
+            .args(["/PID", &pid, "/F"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            killed += 1;
+        }
+    }
+    killed
+}
+
+/// Extract PIDs from `tasklist /FO CSV` output. Each row looks like
+/// "agy.exe","1234","Console","1","50,000 K"; splitting on the quote
+/// character and dropping empties/commas yields the fields.
+fn parse_tasklist_pids(csv: &str) -> Vec<String> {
+    csv.lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line
+                .split('"')
+                .map(str::trim)
+                .filter(|f| !f.is_empty() && *f != ",")
+                .collect();
+            fields.get(1).map(|s| s.to_string())
+        })
+        .filter(|pid| !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()))
+        .collect()
+}
+
+/// Full patch orchestration: read → plan → write → journal.
+pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
     if !target.is_file() {
         return Err(format!("target not found: {}", target.display()));
     }
-    let mut data = std::fs::read(target).map_err(|e| format!("read failed: {e}"))?;
+    if force_kill {
+        let killed = kill_agy_processes();
+        if killed > 0 {
+            // Give Windows a moment to release the image file.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+    }
+    let mut data = std::fs::read(target).map_err(|e| format!("read failed: {}", lock_hint(e)))?;
     let original_sha = digests::bytes_sha256(&data);
     let plan = plan_for(&data)?;
 
@@ -135,8 +230,21 @@ pub fn run_patch(target: &Path, _force_kill: bool) -> Result<String, String> {
 
     write_patched(target, &data, &original_sha).map_err(|e| format!("write failed: {e}"))?;
 
+    // The journal entry is what lets `status` detect a later auto-update
+    // (review I-1: production never wrote one, so update detection was dead).
+    let mut journal_note = String::new();
+    if let Err(e) = journal::append(&journal::Entry {
+        ts: now_ts(),
+        action: "patch".into(),
+        file: target.display().to_string(),
+        sha_before: original_sha.clone(),
+        sha_after: digests::bytes_sha256(&data),
+    }) {
+        journal_note = format!(" (warning: journal append failed: {e})");
+    }
+
     Ok(format!(
-        "patched {}: {}x ineligible→inexigible, {}x ineligible_tiers→inexigible_tiers; backup at backups/{}",
+        "patched {}: {}x ineligible→inexigible, {}x ineligible_tiers→inexigible_tiers; backup at backups/{}{journal_note}",
         target.display(), n1, n2, original_sha
     ))
 }

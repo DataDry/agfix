@@ -45,7 +45,7 @@ pub fn run(target: &Path) -> String {
     if !entries.is_empty() {
         out.push_str("recent journal:\n");
         for e in entries.iter().rev().take(3) {
-            out.push_str(&format!("  {} {} {}→{}\n", e.ts, e.action, &e.sha_before[..8.min(e.sha_before.len())], &e.sha_after[..8.min(e.sha_after.len())]));
+            out.push_str(&format!("  {} {} {}→{}\n", e.ts, e.action, short8(&e.sha_before), short8(&e.sha_after)));
         }
     }
 
@@ -57,4 +57,10 @@ pub fn run(target: &Path) -> String {
         State::Unknown => out.push_str("verdict: unknown\n"),
     }
     out
+}
+
+/// First 8 characters, char-boundary safe — journal entries can be
+/// hand-edited, and byte-slicing a multibyte sha panicked (review M-1).
+fn short8(s: &str) -> String {
+    s.chars().take(8).collect()
 }

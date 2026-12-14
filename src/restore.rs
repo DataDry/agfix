@@ -1,13 +1,15 @@
 //! Unpatch: restore the original binary from backup with verification.
 
+use crate::apply::lock_hint;
 use crate::digests;
 use crate::journal;
 use crate::paths;
 use std::io::{Read, Write};
 use std::path::Path;
 
-/// Find the newest backup whose meta.json patched_sha matches the current file.
-fn find_backup_for(target: &Path) -> Result<(String, std::path::PathBuf), String> {
+/// Find the newest backup whose meta.json patched_sha matches the current
+/// file. Returns (current_sha, original_sha, backup_path).
+fn find_backup_for(target: &Path) -> Result<(String, String, std::path::PathBuf), String> {
     let backups = paths::backups_dir();
     let Ok(rd) = std::fs::read_dir(&backups) else {
         return Err("no backup found — was the binary ever patched with agfix?".to_string());
@@ -35,25 +37,38 @@ fn find_backup_for(target: &Path) -> Result<(String, std::path::PathBuf), String
             &current_sha[..16.min(current_sha.len())]
         ));
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_unstable_by_key(|(t, _)| std::cmp::Reverse(*t));
     let (_, sha) = candidates.remove(0);
-    Ok((sha.clone(), backups.join(sha).join("agy.exe.orig")))
+    Ok((current_sha, sha.clone(), backups.join(sha).join("agy.exe.orig")))
 }
 
 pub fn run_unpatch(target: &Path) -> Result<String, String> {
     if !target.is_file() {
         return Err(format!("target not found: {}", target.display()));
     }
-    let (orig_sha, backup) = find_backup_for(target)?;
+    let (current_sha, orig_sha, backup) = find_backup_for(target)?;
+
+    // Verify the backup itself before letting it touch the target: a
+    // truncated backup from an interrupted run must never overwrite a
+    // working binary (review I-2).
+    let backup_sha = digests::file_sha256(&backup).map_err(|e| format!("cannot hash backup: {e}"))?;
+    if backup_sha != orig_sha {
+        return Err(format!(
+            "backup integrity check FAILED (backup sha {backup_sha} != expected {orig_sha}) — refusing to restore; reinstall the Antigravity CLI instead"
+        ));
+    }
 
     // Copy backup → temp → rename over target (same atomic pattern as patch).
     let dir = target.parent().unwrap_or(Path::new("."));
     let tmp = dir.join(format!(".agfix-restore-{}.tmp", std::process::id()));
-    copy_file(&backup, &tmp).map_err(|e| format!("copy backup failed: {e}"))?;
-    replace_file(&tmp, target).map_err(|e| {
+    if let Err(e) = copy_file(&backup, &tmp) {
         let _ = std::fs::remove_file(&tmp);
-        format!("{e} — close agy and retry, or use --force-kill")
-    })?;
+        return Err(format!("copy backup failed: {e}"));
+    }
+    if let Err(e) = replace_file(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write failed: {}", lock_hint(e)));
+    }
 
     // Verify restoration.
     let restored_sha = digests::file_sha256(target).map_err(|e| format!("verify failed: {e}"))?;
@@ -67,7 +82,7 @@ pub fn run_unpatch(target: &Path) -> Result<String, String> {
         ts: now_ts(),
         action: "unpatch".into(),
         file: target.display().to_string(),
-        sha_before: "<patched>".into(),
+        sha_before: current_sha, // the real patched sha (review M-4)
         sha_after: orig_sha.clone(),
     });
 
@@ -92,19 +107,13 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Atomic replace; see apply::replace_file for why no remove+rename fallback.
 fn replace_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
-    match std::fs::rename(tmp, dst) {
-        Ok(()) => Ok(()),
-        Err(_e) if dst.exists() => {
-            std::fs::remove_file(dst)?;
-            std::fs::rename(tmp, dst)
-        }
-        Err(e) => Err(e),
-    }
+    std::fs::rename(tmp, dst)
 }
 
 fn now_ts() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     format!("unix:{s}")
 }

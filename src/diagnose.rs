@@ -29,7 +29,14 @@ pub fn classify(text: &str) -> &'static str {
 fn tls_config() -> ClientConfig {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    ClientConfig::builder()
+    // Explicit aws-lc-rs provider: ring's default_provider() is deprecated
+    // upstream since 0.23.48 (no post-quantum algorithms), and an explicit
+    // provider also replaces the deprecated ClientConfig::builder()
+    // (review M-9). Plan whitelist said ring; deviation recorded in the SDD
+    // ledger because upstream deprecates it.
+    ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("safe default protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth()
 }
