@@ -1,5 +1,6 @@
 pub mod apply;
 pub mod cli;
+pub mod diagnose;
 pub mod digests;
 pub mod journal;
 pub mod patch;
