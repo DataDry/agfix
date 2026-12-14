@@ -69,14 +69,26 @@ fn resolve(host: &str, port: u16) -> Result<std::net::SocketAddr, String> {
 
 /// Exit IP via ipify. With geo=true, also country via ip-api.com.
 pub fn exit_ip(geo: bool) -> Result<(String, Option<String>), String> {
-    let ip = http_get("https://api.ipify.org", "/?format=json")?;
-    // ipify returns JSON {"ip":"..."} — extract crudely
-    let ip = ip.trim_matches(|c: char| !c.is_ascii_digit() && c != '.').to_string();
+    let body = json_body(&http_get("https://api.ipify.org", "/?format=json")?);
+    let ip = body
+        .get("ip")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("unexpected ipify response: {body}"))?
+        .to_string();
     let country = if geo {
-        http_get(&format!("http://ip-api.com/json/{ip}"), "?fields=countryCode").ok()
+        http_get(&format!("https://ip-api.com/json/{ip}"), "?fields=countryCode")
+            .ok()
+            .and_then(|r| json_body(&r).get("countryCode").and_then(|v| v.as_str()).map(String::from))
     } else {
         None
-    };    Ok((ip, country))
+    };
+    Ok((ip, country))
+}
+
+/// Extract the JSON body from a raw HTTP response (after the blank line).
+fn json_body(resp: &str) -> serde_json::Value {
+    let after = resp.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(resp);
+    serde_json::from_str(after.trim()).unwrap_or(serde_json::Value::Null)
 }
 
 fn http_get(url: &str, path: &str) -> Result<String, String> {
