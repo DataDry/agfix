@@ -4,6 +4,7 @@ pub mod digests;
 pub mod journal;
 pub mod patch;
 pub mod paths;
+pub mod restore;
 pub mod state;
 pub mod status;
 

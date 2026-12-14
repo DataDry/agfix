@@ -32,6 +32,10 @@ fn dispatch(args: &Args) -> Result<String, String> {
             let target = resolve_target(args)?;
             Ok(agfix::status::run(&target))
         }
+        Command::Unpatch => {
+            let target = resolve_target(args)?;
+            agfix::restore::run_unpatch(&target)
+        }
         Command::Detect => {
             let target = match &args.file {
                 Some(f) => f.clone(),
