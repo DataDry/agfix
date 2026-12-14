@@ -2,6 +2,7 @@ pub mod apply;
 pub mod cli;
 pub mod diagnose;
 pub mod digests;
+pub mod endpoint;
 pub mod journal;
 pub mod patch;
 pub mod paths;

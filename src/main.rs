@@ -37,6 +37,13 @@ fn dispatch(args: &Args) -> Result<String, String> {
             agfix::restore::run_unpatch(&target)
         }
         Command::Diagnose => Ok(agfix::diagnose::run(args.geo, args.text.as_deref())),
+        Command::Endpoint { set } => {
+            if set {
+                agfix::endpoint::set(None)
+            } else {
+                agfix::endpoint::unset()
+            }
+        }
         Command::Detect => {
             let target = match &args.file {
                 Some(f) => f.clone(),
