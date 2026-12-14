@@ -34,13 +34,32 @@ fn tls_config() -> ClientConfig {
         .with_no_client_auth()
 }
 
-/// TCP+TLS handshake probe. Returns Ok("tls-ok") when the handshake completes.
+/// Cap on addresses tried per host. Google's DNS hands out many equivalent
+/// anycast IPs; if the first few fail, the path is down, not unlucky.
+const MAX_ADDRESSES_PER_HOST: usize = 3;
+
+/// TCP+TLS handshake probe. Tries up to MAX_ADDRESSES_PER_HOST resolved
+/// addresses; Ok means the TLS handshake completed. Handshake completion IS
+/// the reachability signal: these endpoints never send unsolicited bytes, so
+/// waiting for application data would false-negative a healthy connection
+/// (review finding I-5).
 pub fn probe(host: &str, port: u16) -> Result<String, String> {
-    let addr = format!("{host}:{port}");
-    let stream = TcpStream::connect(resolve(host, port)?)
+    let addrs = resolve_all(host, port)?;
+    let mut last_err = String::from("no addresses tried");
+    for addr in addrs.into_iter().take(MAX_ADDRESSES_PER_HOST) {
+        match try_probe(host, addr) {
+            Ok(r) => return Ok(r),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+fn try_probe(host: &str, addr: std::net::SocketAddr) -> Result<String, String> {
+    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
         .map_err(|e| format!("connect {addr}: {e}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(6))).ok();
+    stream.set_write_timeout(Some(Duration::from_secs(6))).ok();
 
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|e| format!("server name: {e}"))?;
@@ -48,23 +67,31 @@ pub fn probe(host: &str, port: u16) -> Result<String, String> {
         .map_err(|e| format!("client: {e}"))?;
     let mut tls = rustls::StreamOwned::new(conn, stream);
 
-    // StreamOwned drives the handshake on first read. Any response (even an
-    // alert or EOF) after a successful handshake means "reachable".
-    let mut buf = [0u8; 4096];
-    match tls.read(&mut buf) {
-        Ok(_) => Ok("tls-ok".to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok("tls-ok (server closed after handshake)".to_string()),
-        Err(e) => Err(format!("tls: {e}")),
+    // Drive the handshake explicitly (review finding I-5): the old code
+    // waited for application data that never arrives on a healthy
+    // connection and reported the timeout as UNREACHABLE.
+    while tls.conn.is_handshaking() {
+        let (read, written) = tls
+            .conn
+            .complete_io(&mut tls.sock)
+            .map_err(|e| format!("tls {addr}: {e}"))?;
+        if read == 0 && written == 0 {
+            return Err(format!("tls {addr}: handshake stalled (peer not responding)"));
+        }
     }
+    Ok("tls-ok".to_string())
 }
 
-fn resolve(host: &str, port: u16) -> Result<std::net::SocketAddr, String> {
+fn resolve_all(host: &str, port: u16) -> Result<Vec<std::net::SocketAddr>, String> {
     use std::net::ToSocketAddrs;
-    (host, port)
+    let addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .map_err(|e| format!("dns {host}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("dns {host}: no addresses"))
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("dns {host}: no addresses"));
+    }
+    Ok(addrs)
 }
 
 /// Exit IP via ipify. With geo=true, also country via ip-api.com.
@@ -76,7 +103,13 @@ pub fn exit_ip(geo: bool) -> Result<(String, Option<String>), String> {
         .ok_or_else(|| format!("unexpected ipify response: {body}"))?
         .to_string();
     let country = if geo {
-        http_get(&format!("https://ip-api.com/json/{ip}"), "?fields=countryCode")
+        // http_get's second arg is the request path — it must carry the
+        // full /json/{ip}?fields=... (review finding I-6: the old call put
+        // the IP in the URL and passed "?fields=..." as the path, so the
+        // server saw "GET /" and never returned a country).
+        // The free ip-api.com tier is HTTP-only (HTTPS returns 403); the
+        // plaintext request only carries our own exit IP for a geo lookup.
+        http_get("http://ip-api.com", &format!("/json/{ip}?fields=countryCode"))
             .ok()
             .and_then(|r| json_body(&r).get("countryCode").and_then(|v| v.as_str()).map(String::from))
     } else {
@@ -139,8 +172,20 @@ pub fn run(geo: bool, text: Option<&std::path::Path>) -> String {
         }
     }
 
-    // 2. Endpoint reachability through current routing.
-    for host in ["cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"] {
+    // 2. Endpoint reachability through current routing, under an overall
+    // time budget so a black-holed network can't stretch diagnose for
+    // minutes (review finding I-8).
+    let start = std::time::Instant::now();
+    for host in [
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "generativelanguage.googleapis.com",
+        "accounts.google.com",
+    ] {
+        if start.elapsed() > Duration::from_secs(90) {
+            out.push_str(&format!("{host}: skipped (diagnose time budget exhausted)\n"));
+            continue;
+        }
         match probe(host, 443) {
             Ok(_) => out.push_str(&format!("{host}: reachable\n")),
             Err(e) => out.push_str(&format!("{host}: UNREACHABLE ({e})\n")),
