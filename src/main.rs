@@ -44,6 +44,16 @@ fn dispatch(args: &Args) -> Result<String, String> {
                 agfix::endpoint::unset()
             }
         }
+        Command::Rules => {
+            let mut out = String::new();
+            out.push_str("=== xray (config.json routing.rules) ===\n");
+            out.push_str(&agfix::rules::emit_xray());
+            out.push_str("\n=== sing-box (configPre.json route.rules) ===\n");
+            out.push_str(&agfix::rules::emit_singbox());
+            out.push_str("\n=== v2rayN custom rules text ===\n");
+            out.push_str(&agfix::rules::emit_v2rayn_text());
+            Ok(out)
+        }
         Command::Detect => {
             let target = match &args.file {
                 Some(f) => f.clone(),

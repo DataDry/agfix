@@ -30,7 +30,7 @@ fn domain_list_covers_key_endpoints() {
         "daily-cloudcode-pa.googleapis.com",
         "generativelanguage.googleapis.com",
         "antigravity.google",
-        "agents.googleapis.com",
+        "aicode.googleapis.com",
     ] {
         assert!(d.contains(&need), "DOMAINS missing {need}");
     }

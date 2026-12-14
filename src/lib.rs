@@ -7,6 +7,7 @@ pub mod journal;
 pub mod patch;
 pub mod paths;
 pub mod restore;
+pub mod rules;
 pub mod state;
 pub mod status;
 
