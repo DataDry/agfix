@@ -1,8 +1,8 @@
-use agfix::cli::{self, Command};
+use agfix::{Args, Command, parse};
 
 #[test]
 fn parses_bare_command() {
-    let a = cli::parse(&["agfix".into(), "detect".into()]).unwrap();
+    let a = parse(&["agfix".into(), "detect".into()]).unwrap();
     assert!(matches!(a.command, Command::Detect));
     assert_eq!(a.file, None);
     assert!(!a.force_kill);
@@ -21,7 +21,7 @@ fn parses_all_commands() {
         ("endpoint", "Endpoint { set: false }"),
         ("rules", "Rules"),
     ] {
-        let a = cli::parse(&["agfix".into(), name.into()]).unwrap();
+        let a = parse(&["agfix".into(), name.into()]).unwrap();
         let got = format!("{:?}", a.command);
         assert_eq!(got, expect, "command {name}");
     }
@@ -29,7 +29,7 @@ fn parses_all_commands() {
 
 #[test]
 fn parses_flags() {
-    let a = cli::parse(&[
+    let a = parse(&[
         "agfix".into(),
         "patch".into(),
         "--file".into(),
@@ -40,16 +40,16 @@ fn parses_flags() {
     assert_eq!(a.file, Some(std::path::PathBuf::from(r"C:\x\agy.exe")));
     assert!(a.force_kill);
 
-    let a = cli::parse(&["agfix".into(), "diagnose".into(), "--geo".into()]).unwrap();
+    let a = parse(&["agfix".into(), "diagnose".into(), "--geo".into()]).unwrap();
     assert!(a.geo);
 
-    let a = cli::parse(&["agfix".into(), "diagnose".into(), "--text".into(), "out.txt".into()]).unwrap();
+    let a = parse(&["agfix".into(), "diagnose".into(), "--text".into(), "out.txt".into()]).unwrap();
     assert_eq!(a.text, Some(std::path::PathBuf::from("out.txt")));
 }
 
 #[test]
 fn unknown_command_errors_listing_commands() {
-    let err = cli::parse(&["agfix".into(), "bogus".into()]).unwrap_err();
+    let err = parse(&["agfix".into(), "bogus".into()]).unwrap_err();
     for cmd in ["detect", "patch", "unpatch", "status", "diagnose", "endpoint", "rules"] {
         assert!(err.contains(cmd), "error must list {cmd}: {err}");
     }
@@ -57,10 +57,10 @@ fn unknown_command_errors_listing_commands() {
 
 #[test]
 fn missing_command_errors() {
-    assert!(cli::parse(&["agfix".into()]).is_err());
+    assert!(parse(&["agfix".into()]).is_err());
 }
 
 #[test]
 fn unknown_flag_errors() {
-    assert!(cli::parse(&["agfix".into(), "patch".into(), "--nope".into()]).is_err());
+    assert!(parse(&["agfix".into(), "patch".into(), "--nope".into()]).is_err());
 }
