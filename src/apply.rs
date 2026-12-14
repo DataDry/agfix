@@ -2,7 +2,7 @@
 
 use crate::digests;
 use crate::journal;
-use crate::patch::{count, replace_all_same_len};
+use crate::patch::{self, count, replace_all_same_len, Rename};
 use crate::paths;
 use crate::state::{self, State};
 use std::io::{Read, Write};
@@ -12,9 +12,12 @@ use std::path::Path;
 mod apply_tests;
 
 pub const FROM_INELIGIBLE: &[u8] = b"ineligible";
-pub const TO_INELIGIBLE: &[u8] = b"inexigible";
 pub const FROM_TIERS: &[u8] = b"ineligible_tiers";
-pub const TO_TIERS: &[u8] = b"inexigible_tiers";
+// The target word is no longer a constant: every patch run generates a random
+// single-letter rename (patch::pick_rename) and records it in the journal
+// (`renamed_to`), so `status`/`plan_for` can find it later. Rationale:
+// `inexigible` is the publicly known patched form — a
+// signature scanner looking for that exact string would flag every binary.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -23,12 +26,15 @@ pub struct Plan {
     pub changes_tiers: usize,
 }
 
-/// Derive a patch plan from raw bytes. Refuses ambiguous states.
-pub fn plan_for(data: &[u8]) -> Result<Plan, String> {
+/// Derive a patch plan from raw bytes. `patched` is the expected renamed word
+/// from the journal (None when unknown or absent). Refuses ambiguous states.
+pub fn plan_for(data: &[u8], patched: Option<&[u8]>) -> Result<Plan, String> {
     let s_in = count(data, FROM_INELIGIBLE);
     let s_t = count(data, FROM_TIERS);
-    let p_i = count(data, TO_INELIGIBLE);
-    let p_t = count(data, TO_TIERS);
+    let (p_i, p_t) = match patched {
+        Some(w) => (count(data, w), count(data, &patch::tiers_of(w))),
+        None => (0, 0),
+    };
     let st = state::from_counts(s_in, s_t, p_i, p_t);
     match st {
         State::Stock => Ok(Plan { state: st, changes_ineligible: s_in, changes_tiers: s_t }),
@@ -207,7 +213,7 @@ fn parse_tasklist_pids(csv: &str) -> Vec<String> {
         .collect()
 }
 
-/// Full patch orchestration: read → plan → write → journal.
+/// Full patch orchestration: read → plan → generate random rename → write → journal.
 pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
     if !target.is_file() {
         return Err(format!("target not found: {}", target.display()));
@@ -221,30 +227,73 @@ pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
     }
     let mut data = std::fs::read(target).map_err(|e| format!("read failed: {}", lock_hint(e)))?;
     let original_sha = digests::bytes_sha256(&data);
-    let plan = plan_for(&data)?;
+    let file_s = target.display().to_string();
 
-    let n1 = replace_all_same_len(&mut data, FROM_INELIGIBLE, TO_INELIGIBLE);
-    let n2 = replace_all_same_len(&mut data, FROM_TIERS, TO_TIERS);
+    // Word from a previous patch (if the newest entry for this file is a
+    // patch): lets an already-patched binary be recognized (idempotency) and
+    // mixed states be refused.
+    let patched_word = journal::latest_for(&file_s)
+        .filter(|e| e.action == "patch")
+        .and_then(|e| e.renamed_to)
+        .map(String::into_bytes);
+    let plan = plan_for(&data, patched_word.as_deref())?;
+
+    // Random same-length rename that does not already occur in the binary —
+    // a collision would make the state machine unable to tell the patched
+    // word from stock occurrences.
+    let (rename, to_i, to_t) = pick_noncolliding(&data)?;
+
+    let n1 = replace_all_same_len(&mut data, FROM_INELIGIBLE, &to_i);
+    let n2 = replace_all_same_len(&mut data, FROM_TIERS, &to_t);
     debug_assert_eq!(n1, plan.changes_ineligible);
     debug_assert_eq!(n2, plan.changes_tiers);
 
     write_patched(target, &data, &original_sha).map_err(|e| format!("write failed: {e}"))?;
 
     // The journal entry is what lets `status` detect a later auto-update
-    // (review I-1: production never wrote one, so update detection was dead).
+    // (review I-1: production never wrote one, so update detection was dead)
+    // and lets `status` find the random word (design change 2026-12-15).
+    let word = String::from_utf8_lossy(&to_i).into_owned();
     let mut journal_note = String::new();
     if let Err(e) = journal::append(&journal::Entry {
         ts: now_ts(),
         action: "patch".into(),
-        file: target.display().to_string(),
+        file: file_s,
         sha_before: original_sha.clone(),
         sha_after: digests::bytes_sha256(&data),
+        renamed_to: Some(word.clone()),
     }) {
         journal_note = format!(" (warning: journal append failed: {e})");
     }
 
     Ok(format!(
-        "patched {}: {}x ineligible→inexigible, {}x ineligible_tiers→inexigible_tiers; backup at backups/{}{journal_note}",
-        target.display(), n1, n2, original_sha
+        "patched {}: {}x ineligible→{word}, {}x ineligible_tiers→{word}_tiers (letter '{}'→'{}' at position {}); backup at backups/{}{journal_note}",
+        target.display(), n1, n2,
+        char::from(patch::STOCK_WORD[rename.pos]), char::from(rename.letter), rename.pos,
+        original_sha
     ))
+}
+
+/// Pick a rename whose result does not already occur in `data`. On collision
+/// reseed deterministically (splitmix64 step); 32 attempts is far beyond any
+/// realistic collision rate for 10-byte words inside a binary.
+fn pick_noncolliding(data: &[u8]) -> Result<(Rename, Vec<u8>, Vec<u8>), String> {
+    let base = patch::entropy_u64();
+    for attempt in 0..32u64 {
+        let seed = if attempt == 0 { base } else { splitmix64(base ^ attempt) };
+        let rename = patch::pick_rename(seed);
+        let to_i = patch::apply_rename(patch::STOCK_WORD, &rename);
+        let to_t = patch::tiers_of(&to_i);
+        if count(data, &to_i) == 0 && count(data, &to_t) == 0 {
+            return Ok((rename, to_i, to_t));
+        }
+    }
+    Err("could not generate a non-colliding rename word (32 attempts)".to_string())
+}
+
+fn splitmix64(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }

@@ -84,6 +84,7 @@ pub fn run_unpatch(target: &Path) -> Result<String, String> {
         file: target.display().to_string(),
         sha_before: current_sha, // the real patched sha (review M-4)
         sha_after: orig_sha.clone(),
+        renamed_to: None,
     });
 
     Ok(format!(

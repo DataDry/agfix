@@ -11,6 +11,12 @@ pub struct Entry {
     pub file: String,
     pub sha_before: String,
     pub sha_after: String,
+    /// For `patch` entries: the random renamed word written into the binary,
+    /// so `status`/`plan_for` can find it later (the word is generated per
+    /// run and no longer hardcoded). Absent in legacy entries and non-patch
+    /// actions — hence Option + serde default.
+    #[serde(default)]
+    pub renamed_to: Option<String>,
 }
 
 pub fn append(e: &Entry) -> std::io::Result<()> {

@@ -18,10 +18,11 @@ pub enum State {
 }
 
 /// Counts: (stock `ineligible`, stock `ineligible_tiers`,
-///         patched `inexigible`, patched `inexigible_tiers`).
-pub fn from_counts(stock_ineligible: usize, stock_tiers: usize, patched_inexigible: usize, patched_tiers: usize) -> State {
+///         patched word, patched word + `_tiers`). The patched word is random
+///         per run and recovered from the journal by the caller.
+pub fn from_counts(stock_ineligible: usize, stock_tiers: usize, patched_word: usize, patched_tiers: usize) -> State {
     let stock = stock_ineligible + stock_tiers;
-    let patched = patched_inexigible + patched_tiers;
+    let patched = patched_word + patched_tiers;
     match (stock, patched) {
         (0, 0) => State::NotApplicable,
         (s, 0) if s > 0 => State::Stock,

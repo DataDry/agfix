@@ -50,11 +50,28 @@ fn patch_flow_end_to_end() {
     let msg = agfix::apply::run_patch(&target, false).unwrap();
     assert!(msg.contains("ineligible"), "report should mention counts: {msg}");
 
-    // File is patched
+    // The journal records the random word that was written into the binary.
+    let entries = agfix::journal::read_all();
+    let patch_entry = entries.iter().find(|e| e.action == "patch").expect("patch entry");
+    let word = patch_entry.renamed_to.clone().expect("patch entry must record renamed_to");
+    let word_b = word.as_bytes();
+
+    // File is patched with exactly that word — and never the public signature.
     let data = std::fs::read(&target).unwrap();
-    assert!(data.windows(10).any(|w| w == b"inexigible"));
-    assert!(data.windows(16).any(|w| w == b"inexigible_tiers"));
-    assert!(!data.windows(10).any(|w| w == b"ineligible\x00" || (w == b"ineligible" && data.windows(10).any(|x| x == b"ineligible"))));
+    assert!(data.windows(10).any(|w| w == word_b), "binary must contain journal word {word}");
+    assert!(data.windows(16).any(|w| w == agfix::patch::tiers_of(word_b).as_slice()));
+    assert!(!data.windows(10).any(|w| w == b"inexigible"), "must not contain the public signature");
+    assert_eq!(agfix::patch::count(&data, b"ineligible"), 0, "stock names must be gone");
+
+    // User rules: same length, differs from stock at exactly one position,
+    // never at SIGNATURE_POS (where the public signature puts 'x').
+    assert_eq!(word.len(), 10);
+    let diffs: Vec<usize> = word_b.iter().enumerate()
+        .filter(|(i, c)| **c != b"ineligible"[*i])
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(diffs.len(), 1, "word must differ from stock at exactly one position: {word}");
+    assert_ne!(diffs[0], agfix::patch::SIGNATURE_POS, "signature position must stay 'l': {word}");
 
     // Backup exists under backups/<orig-sha>/agy.exe.orig
     let orig_sha = agfix::digests::bytes_sha256(&original);
@@ -94,10 +111,19 @@ fn partially_patched_refuses() {
     let home = setup_home("pp");
     let target = home.join("agy.exe");
     let mut data = fixture_bytes();
-    // doctor: rename one occurrence only
+    // doctor: rename one occurrence only — to a word the journal knows about
     let pos = data.windows(10).position(|w| w == b"ineligible").unwrap();
-    data[pos..pos + 10].copy_from_slice(b"inexigible");
+    data[pos..pos + 10].copy_from_slice(b"ineligable");
     std::fs::write(&target, data).unwrap();
+    agfix::journal::append(&agfix::journal::Entry {
+        ts: "unix:1".into(),
+        action: "patch".into(),
+        file: target.display().to_string(),
+        sha_before: "old".into(),
+        sha_after: "new".into(),
+        renamed_to: Some("ineligable".into()),
+    })
+    .unwrap();
     let err = agfix::apply::run_patch(&target, false).unwrap_err();
     assert!(err.to_lowercase().contains("partial") || err.to_lowercase().contains("ambiguous"), "got: {err}");
     unsafe { std::env::remove_var("AGFIX_HOME") };
@@ -120,6 +146,7 @@ fn patch_writes_journal_and_status_detects_update() {
     let patches: Vec<_> = entries.iter().filter(|e| e.action == "patch").collect();
     assert_eq!(patches.len(), 1, "expected one journal entry, got {entries:?}");
     assert_eq!(patches[0].file, target.display().to_string());
+    assert!(patches[0].renamed_to.is_some(), "patch entry must record the word");
     let data = std::fs::read(&target).unwrap();
     assert_eq!(patches[0].sha_after, agfix::digests::bytes_sha256(&data));
 

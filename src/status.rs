@@ -2,7 +2,7 @@
 
 use crate::digests;
 use crate::journal;
-use crate::patch::count;
+use crate::patch::{self, count};
 use crate::state::{self, State};
 use std::path::Path;
 
@@ -15,10 +15,23 @@ pub fn run(target: &Path) -> String {
         return out;
     };
 
+    let file_s = target.display().to_string();
+    let last = journal::latest_for(&file_s);
+    // The patched word is random per run — recover it from the newest patch
+    // entry for this file (design change 2026-12-15). If the journal is gone,
+    // a patched binary reads as NotApplicable; `unpatch` still works because
+    // it matches backups by sha, not by word.
+    let patched_word = last
+        .as_ref()
+        .filter(|e| e.action == "patch")
+        .and_then(|e| e.renamed_to.as_deref())
+        .map(str::as_bytes);
     let s_in = count(&data, b"ineligible");
     let s_t = count(&data, b"ineligible_tiers");
-    let p_i = count(&data, b"inexigible");
-    let p_t = count(&data, b"inexigible_tiers");
+    let (p_i, p_t) = match patched_word {
+        Some(w) => (count(&data, w), count(&data, &patch::tiers_of(w))),
+        None => (0, 0),
+    };
     let st = state::from_counts(s_in, s_t, p_i, p_t);
     out.push_str(&format!(
         "state: {:?} (stock {}+{}, renamed {}+{})\n",
@@ -30,14 +43,14 @@ pub fn run(target: &Path) -> String {
     }
     out.push_str(&format!("sha256: {}\n", digests::bytes_sha256(&data)));
 
-    let file_s = target.display().to_string();
-    if let Some(last) = journal::latest_for(&file_s) {
-        out.push_str(&format!("last action: {} at {}\n", last.action, last.ts));
-        if last.action == "patch" && last.sha_after != digests::bytes_sha256(&data) {
-            out.push_str("note: file changed since patch (updated?) — re-patch required\n");
+    match last {
+        Some(l) => {
+            out.push_str(&format!("last action: {} at {}\n", l.action, l.ts));
+            if l.action == "patch" && l.sha_after != digests::bytes_sha256(&data) {
+                out.push_str("note: file changed since patch (updated?) — re-patch required\n");
+            }
         }
-    } else {
-        out.push_str("journal: no entries for this file\n");
+        None => out.push_str("journal: no entries for this file\n"),
     }
 
     // Journal tail (last 3 entries for this file)

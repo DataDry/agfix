@@ -30,6 +30,7 @@ fn journal_roundtrip_and_corrupt_line_ignored() {
         file: r"C:\x\agy.exe".into(),
         sha_before: "aa".into(),
         sha_after: "bb".into(),
+        renamed_to: Some("word1".into()),
     };
     agfix::journal::append(&e1).unwrap();
     // corrupt line
@@ -45,13 +46,25 @@ fn journal_roundtrip_and_corrupt_line_ignored() {
         file: r"C:\x\agy.exe".into(),
         sha_before: "bb".into(),
         sha_after: "aa".into(),
+        renamed_to: None,
     };
     agfix::journal::append(&e2).unwrap();
+    // legacy entry (pre-`renamed_to` format, as written by older agfix
+    // builds) must still parse — the field is optional via serde default.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(agfix::paths::journal_path())
+        .unwrap()
+        .write_all(br#"{"ts":"unix:1.5","action":"patch","file":"C:\\x\\other.exe","sha_before":"cc","sha_after":"dd"}"#)
+        .unwrap();
 
     let all = agfix::journal::read_all();
-    assert_eq!(all.len(), 2, "corrupt line must be skipped");
+    assert_eq!(all.len(), 3, "corrupt line must be skipped, legacy line kept");
     assert_eq!(all[0].action, "patch");
+    assert_eq!(all[0].renamed_to.as_deref(), Some("word1"), "field must round-trip");
     assert_eq!(all[1].action, "unpatch");
+    assert_eq!(all[2].action, "patch");
+    assert_eq!(all[2].renamed_to, None, "legacy entry must default to None");
     let latest = agfix::journal::latest_for(r"C:\x\agy.exe").unwrap();
     assert_eq!(latest.action, "unpatch");
 
@@ -67,9 +80,10 @@ fn status_reports_patched_and_repatch_hint() {
     std::fs::write(&target, fixture_bytes()).unwrap();
 
     // simulate patched state directly: write patched bytes + journal entry
+    // carrying the word (status must find the word via the journal)
     let mut data = fixture_bytes();
-    agfix::patch::replace_all_same_len(&mut data, b"ineligible", b"inexigible");
-    agfix::patch::replace_all_same_len(&mut data, b"ineligible_tiers", b"inexigible_tiers");
+    agfix::patch::replace_all_same_len(&mut data, b"ineligible", b"ineligable");
+    agfix::patch::replace_all_same_len(&mut data, b"ineligible_tiers", b"ineligable_tiers");
     std::fs::write(&target, &data).unwrap();
     let patched_sha = agfix::digests::bytes_sha256(&data);
     agfix::journal::append(&agfix::journal::Entry {
@@ -78,6 +92,7 @@ fn status_reports_patched_and_repatch_hint() {
         file: target.display().to_string(),
         sha_before: "original".into(),
         sha_after: patched_sha.clone(),
+        renamed_to: Some("ineligable".into()),
     })
     .unwrap();
 
