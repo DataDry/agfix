@@ -1,5 +1,3 @@
-mod cli_tests;
-
 use agfix::{Args, Command, parse};
 
 fn main() {

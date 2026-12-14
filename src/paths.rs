@@ -1,0 +1,63 @@
+//! Filesystem layout: where agy.exe lives and where agfix keeps state.
+
+#[cfg(test)]
+mod paths_tests;
+
+use std::path::{Path, PathBuf};
+
+/// Override root for tests; defaults to %LOCALAPPDATA%\agfix.
+pub fn agfix_home() -> PathBuf {
+    if let Some(v) = std::env::var_os("AGFIX_HOME") {
+        return PathBuf::from(v);
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("agfix")
+}
+
+pub fn backups_dir() -> PathBuf {
+    agfix_home().join("backups")
+}
+
+/// `backups/<sha256-of-original>/agy.exe.orig`
+pub fn backup_file(sha: &str) -> PathBuf {
+    backups_dir().join(sha).join("agy.exe.orig")
+}
+
+pub fn journal_path() -> PathBuf {
+    agfix_home().join("journal.jsonl")
+}
+
+pub fn ensure_dirs() -> std::io::Result<()> {
+    std::fs::create_dir_all(backups_dir())?;
+    Ok(())
+}
+
+/// Locate agy.exe: PATH entries first, then %LOCALAPPDATA%\agy\bin\agy.exe.
+pub fn agy_exe() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let cand = dir.join("agy.exe");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    let fallback = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)?
+        .join("agy")
+        .join("bin")
+        .join("agy.exe");
+    if fallback.is_file() {
+        Some(fallback)
+    } else {
+        None
+    }
+}
+
+/// Test helper: assert a path is inside agfix_home (used by integration tests).
+#[allow(dead_code)]
+pub fn is_within_home(p: &Path) -> bool {
+    p.starts_with(agfix_home())
+}
