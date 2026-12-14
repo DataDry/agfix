@@ -28,6 +28,24 @@ fn dispatch(args: &Args) -> Result<String, String> {
             let target = resolve_target(args)?;
             agfix::apply::run_patch(&target, args.force_kill)
         }
+        Command::Status => {
+            let target = resolve_target(args)?;
+            Ok(agfix::status::run(&target))
+        }
+        Command::Detect => {
+            let target = match &args.file {
+                Some(f) => f.clone(),
+                None => agfix::paths::agy_exe().ok_or_else(|| "agy.exe not found on PATH or in %LOCALAPPDATA%\\agy\\bin — use --file".to_string())?,
+            };
+            let mut out = format!("agy.exe: {}\n", target.display());
+            if let Ok(data) = std::fs::read(&target) {
+                if let Some(v) = agfix::digests::go_version(&data) {
+                    out.push_str(&format!("go: {v}\n"));
+                }
+            }
+            out.push_str(&agfix::status::run(&target));
+            Ok(out)
+        }
         // Remaining commands land in later tasks.
         _ => Err(format!("not implemented yet: {:?}", args.command)),
     }

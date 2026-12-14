@@ -1,0 +1,32 @@
+//! Append-only JSONL journal of patch/unpatch actions.
+
+use crate::paths;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Entry {
+    pub ts: String,
+    pub action: String,
+    pub file: String,
+    pub sha_before: String,
+    pub sha_after: String,
+}
+
+pub fn append(e: &Entry) -> std::io::Result<()> {
+    paths::ensure_dirs()?;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(paths::journal_path())?;
+    writeln!(f, "{}", serde_json::to_string(e).unwrap())
+}
+
+/// Read all valid entries; corrupt lines are skipped silently.
+pub fn read_all() -> Vec<Entry> {
+    let Ok(text) = std::fs::read_to_string(paths::journal_path()) else {
+        return Vec::new();
+    };
+    text.lines().filter_map(|l| serde_json::from_str::<Entry>(l).ok()).collect()
+}
+
+pub fn latest_for(file: &str) -> Option<Entry> {
+    read_all().into_iter().rev().find(|e| e.file == file)
+}
