@@ -1,0 +1,83 @@
+# AGENTS.md
+
+Guidance for AI agents working in this repo. Read before changing code or running commands.
+
+## What this is
+
+`agfix` — a Windows-only Rust CLI (single binary, no library consumers) that strips the
+region gate from the Antigravity CLI (`agy.exe`) by same-length protobuf field-name
+renames, plus network diagnostics and v2rayN/xray/sing-box routing-rule snippets.
+Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
+
+## Commands
+
+- Build: `cargo build --release` → `target\release\agfix.exe`
+- Test: `cargo test` (45 tests: 30 unit + 15 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
+- Lint: `cargo clippy --all-targets` must stay at 0 warnings (project standard, enforced by convention)
+
+## Test quirks
+
+- Unit tests are in-module (`src/**/*_tests.rs`); integration tests live in `tests/`
+  (`patch_flow`, `status_flow`, `restore_flow`, `rules_snap`).
+- Integration tests isolate all state via the `AGFIX_HOME` env var (see `src/paths.rs`)
+  guarded by a per-file `static ENV_LOCK: Mutex<()>`. Env vars are process-global: never
+  remove those locks or add new env-dependent tests to the same binary without one.
+  Tests must never touch the real `%LOCALAPPDATA%` state.
+- Quirk: `src/cli_tests.rs` is **orphaned** — no `mod cli_tests` declaration exists
+  anywhere, so its tests never compile or run. Check whether they still match the current
+  CLI before wiring the module in.
+
+## Patch design invariants (verified in code — don't break)
+
+- Same-length byte renames only: offsets/PE layout stay untouched, revert is byte-exact.
+- `count`/`replace_all_same_len` boundary rule: a match must NOT be followed by `_`
+  (protects the `ineligible_tiers` prefix from the shorter `ineligible` needle).
+- The target word is random per patch (`patch::pick_rename`): one letter at one position,
+  never at `SIGNATURE_POS = 3` — that is where the publicly known `inexigible` signature
+  puts its 'x', so the stock 'l' must stay there. Rationale: a scanner
+  matching the exact string `inexigible` would flag every patched binary.
+- The generated word is recorded in the journal (`Entry.renamed_to`, `Option<String>` with
+  serde default for legacy lines). `status`/`plan_for` recover it from the newest "patch"
+  entry for the file. Accepted degradation: without the journal a patched binary reads as
+  `NotApplicable`; `unpatch` still works because it matches backups by sha, not by word.
+- Generated words are collision-guarded against content already in the binary
+  (`pick_noncolliding` + splitmix64 reseed).
+
+## Dependencies (whitelist is deliberate)
+
+serde, serde_json, sha2, rustls, webpki-roots. No clap (hand-rolled parsing in `cli.rs`),
+no rand (std-only entropy: `RandomState` + nanosecond clock). rustls stays on the
+aws-lc-rs default provider — `ring::default_provider()` is deprecated upstream (0.23.48+);
+this deviation from the original plan is recorded in the SDD ledger. Consequence:
+fresh-machine builds need a cmake/C toolchain.
+
+## Live operations — permission required
+
+- The real binary is `%LOCALAPPDATA%\agy\bin\agy.exe`. **Never** run `patch`/`unpatch`
+  against it, or `endpoint --set`, without explicit per-action user go-ahead. Past
+  go-aheads were scoped to specific actions; a new action needs a new ask.
+- State lives in `%LOCALAPPDATA%\agfix\`: `journal.jsonl`, `backups/<orig-sha>/agy.exe.orig`
+  + `meta.json` (meta.json holds `patched_sha`; unpatch matches the *current* file sha
+  against it).
+- A running `agy.exe` locks the image: OS errors 5/32/33 are decorated with "close agy"
+  guidance (`lock_hint`); `--force-kill` uses tasklist/taskkill.
+- `std::fs::rename` over an existing file is atomic on Windows — do not reintroduce a
+  remove+rename fallback (it masked errors and left the target briefly missing; review I-3).
+
+## User rules (hard constraints from the repo owner)
+
+- Communicate with the user in Russian.
+- No third-party content on the machine without explicit per-case permission — even
+  read-only webfetch persists large outputs to harness storage. Ask every single time;
+  when in doubt, forbid rather than allow.
+- Plan/design artifacts go in `C:\Users\Aleksey\.opencode\plan` (outside the repo):
+  research notes, implementation plan, network-layer conclusions.
+- The SDD ledger `.superpowers/sdd/agfix-implementation-plan/progress.md` (gitignored)
+  records rulings and task outcomes — append to it when completing work.
+
+## Repo conventions
+
+- Rust edition 2024; comments/doc-comments in English; commit messages lowercase
+  imperative subject + body recording rulings and review findings (I-x/M-x refs).
+- Commit per completed task or TDD stage; keep `cargo test` + clippy green before committing.
+- `README.md` is user-facing (Russian) — update it whenever patch behavior changes.
