@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod digests;
 pub mod patch;
 pub mod paths;
 pub mod state;
