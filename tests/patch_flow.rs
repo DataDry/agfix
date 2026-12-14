@@ -1,0 +1,106 @@
+//! Integration tests for the patch flow (Task 5).
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn fixture_bytes() -> Vec<u8> {
+    let mut v = vec![0xABu8; 4096];
+    // stock field names, boundary-delimited by non-alnum bytes
+    v.extend_from_slice(b"\x00ineligible\x00payload");
+    v.extend_from_slice(b"\x00ineligible_tiers\x00more");
+    v.extend_from_slice(b"\x00https_proxy\x00noise");
+    v
+}
+
+fn setup_home(name: &str) -> PathBuf {
+    let home = std::env::temp_dir().join(format!("agfix-it-{name}"));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    unsafe { std::env::set_var("AGFIX_HOME", &home) };
+    home
+}
+
+fn write_fixture(path: &Path) {
+    std::fs::write(path, fixture_bytes()).unwrap();
+}
+
+#[test]
+fn locked_or_unwritable_target_errors() {
+    let _g = ENV_LOCK.lock().unwrap();
+    let home = setup_home("lock");
+    // A directory cannot be overwritten: write_patched must return Err, not panic.
+    let dir = home.join("adir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let err = agfix::apply::write_patched(&dir, &fixture_bytes(), "origsha").unwrap_err();
+    let _ = err; // any IO error is acceptable here
+    unsafe { std::env::remove_var("AGFIX_HOME") };
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn patch_flow_end_to_end() {
+    let _g = ENV_LOCK.lock().unwrap();
+    let home = setup_home("flow");
+    let target = home.join("agy.exe");
+    write_fixture(&target);
+    let original = std::fs::read(&target).unwrap();
+
+    let msg = agfix::apply::run_patch(&target, false).unwrap();
+    assert!(msg.contains("ineligible"), "report should mention counts: {msg}");
+
+    // File is patched
+    let data = std::fs::read(&target).unwrap();
+    assert!(data.windows(10).any(|w| w == b"inexigible"));
+    assert!(data.windows(16).any(|w| w == b"inexigible_tiers"));
+    assert!(!data.windows(10).any(|w| w == b"ineligible\x00" || (w == b"ineligible" && data.windows(10).any(|x| x == b"ineligible"))));
+
+    // Backup exists under backups/<orig-sha>/agy.exe.orig
+    let orig_sha = agfix::digests::bytes_sha256(&original);
+    let backup = home.join("backups").join(&orig_sha).join("agy.exe.orig");
+    assert!(backup.is_file(), "backup missing at {backup:?}");
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+
+    // meta.json records patched sha
+    let meta_path = home.join("backups").join(&orig_sha).join("meta.json");
+    assert!(meta_path.is_file());
+    let meta: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+    assert_eq!(meta["patched_sha"], agfix::digests::bytes_sha256(&data));
+
+    // Idempotency: second patch refuses (already patched)
+    let err = agfix::apply::run_patch(&target, false).unwrap_err();
+    assert!(err.to_lowercase().contains("patched") || err.to_lowercase().contains("already"), "got: {err}");
+
+    unsafe { std::env::remove_var("AGFIX_HOME") };
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn not_applicable_fixture_refuses() {
+    let _g = ENV_LOCK.lock().unwrap();
+    let home = setup_home("na");
+    let target = home.join("other.exe");
+    std::fs::write(&target, b"nothing to see here").unwrap();
+    let err = agfix::apply::run_patch(&target, false).unwrap_err();
+    assert!(err.to_lowercase().contains("not applicable") || err.to_lowercase().contains("field"), "got: {err}");
+    unsafe { std::env::remove_var("AGFIX_HOME") };
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn partially_patched_refuses() {
+    let _g = ENV_LOCK.lock().unwrap();
+    let home = setup_home("pp");
+    let target = home.join("agy.exe");
+    let mut data = fixture_bytes();
+    // doctor: rename one occurrence only
+    let pos = data.windows(10).position(|w| w == b"ineligible").unwrap();
+    data[pos..pos + 10].copy_from_slice(b"inexigible");
+    std::fs::write(&target, data).unwrap();
+    let err = agfix::apply::run_patch(&target, false).unwrap_err();
+    assert!(err.to_lowercase().contains("partial") || err.to_lowercase().contains("ambiguous"), "got: {err}");
+    unsafe { std::env::remove_var("AGFIX_HOME") };
+    let _ = std::fs::remove_dir_all(&home);
+}

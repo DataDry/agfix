@@ -1,3 +1,4 @@
+pub mod apply;
 pub mod cli;
 pub mod digests;
 pub mod patch;
