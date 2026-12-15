@@ -54,6 +54,8 @@ fn dispatch(args: &Args) -> Result<String, String> {
             out.push_str(&agfix::rules::emit_v2rayn_text());
             Ok(out)
         }
+        Command::WrapperInstall => agfix::wrapper_install::run_install(),
+        Command::WrapperUninstall => agfix::wrapper_install::run_uninstall(),
         Command::Detect => {
             let target = match &args.file {
                 Some(f) => f.clone(),

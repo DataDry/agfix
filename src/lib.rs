@@ -12,5 +12,6 @@ pub mod rules;
 pub mod state;
 pub mod status;
 pub mod wrapper;
+pub mod wrapper_install;
 
 pub use cli::{Args, Command, parse};

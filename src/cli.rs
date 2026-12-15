@@ -11,6 +11,8 @@ pub enum Command {
     Diagnose,
     Endpoint { set: bool },
     Rules,
+    WrapperInstall,
+    WrapperUninstall,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +46,8 @@ pub fn parse(argv: &[String]) -> Result<Args, String> {
             "diagnose" if command.is_none() => command = Some(Command::Diagnose),
             "endpoint" if command.is_none() => command = Some(Command::Endpoint { set: false }),
             "rules" if command.is_none() => command = Some(Command::Rules),
+            "wrapper-install" if command.is_none() => command = Some(Command::WrapperInstall),
+            "wrapper-uninstall" if command.is_none() => command = Some(Command::WrapperUninstall),
             "--file" => {
                 let v = rest.get(i + 1).ok_or_else(|| "--file requires a value".to_string())?;
                 file = Some(PathBuf::from(v));
@@ -84,7 +88,9 @@ fn help_text() -> String {
          status     Full state report\n  \
          diagnose   Network probes + classify pasted agy output\n  \
          endpoint   Set/unset CLOUD_CODE_URL env var (--set to set)\n  \
-         rules      Print routing-rule snippets for v2rayN/xray/sing-box\n\n\
+         rules      Print routing-rule snippets for v2rayN/xray/sing-box\n  \
+         wrapper-install  Install the agy.exe PATH shim (re-patches after updates)\n  \
+         wrapper-uninstall Remove the shim and its user-PATH entry\n\n\
          Options:\n  \
          --file PATH    Target binary (default: located agy.exe)\n  \
          --force-kill   Stop running agy processes before patching\n  \
