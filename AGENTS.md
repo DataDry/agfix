@@ -4,25 +4,36 @@ Guidance for AI agents working in this repo. Read before changing code or runnin
 
 ## What this is
 
-`agfix` — a Windows-only Rust CLI (single binary, no library consumers) that strips the
+`agfix` — a Windows-only Rust CLI (two binaries, no library consumers) that strips the
 region gate from the Antigravity CLI (`agy.exe`) by same-length protobuf field-name
 renames, plus network diagnostics and v2rayN/xray/sing-box routing-rule snippets.
+The second binary, `agy-wrapper`, is a PATH shim installed as `agy.exe` that
+re-patches the real binary after silent self-updates, then execs it.
 Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
 
 ## Commands
 
-- Build: `cargo build --release` → `target\release\agfix.exe`
-- Test: `cargo test` (45 tests: 30 unit + 15 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
+- Build: `cargo build --release` → `target\release\agfix.exe` + `target\release\agy-wrapper.exe`
+  (wrapper-install copies the latter; both ship side by side)
+- Test: `cargo test` (59 tests: 41 unit + 18 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
 - Lint: `cargo clippy --all-targets` must stay at 0 warnings (project standard, enforced by convention)
 
 ## Test quirks
 
 - Unit tests are in-module (`src/**/*_tests.rs`); integration tests live in `tests/`
-  (`patch_flow`, `status_flow`, `restore_flow`, `rules_snap`).
+  (`patch_flow`, `status_flow`, `restore_flow`, `rules_snap`, `wrapper_flow`).
 - Integration tests isolate all state via the `AGFIX_HOME` env var (see `src/paths.rs`)
   guarded by a per-file `static ENV_LOCK: Mutex<()>`. Env vars are process-global: never
   remove those locks or add new env-dependent tests to the same binary without one.
   Tests must never touch the real `%LOCALAPPDATA%` state.
+- Exception: `lock_tests` and `wrapper_tests` do NOT set env vars — unit tests share one
+  process, so they inject the lock home / override path via function arguments instead
+  (`with_patch_lock_at`, `acquire_at`). Keep it that way; don't add env-dependent unit
+  tests without the same reasoning.
+- `wrapper_flow` stands in the "real agy" with a COPY of the agfix binary (exit 2 on no
+  args, carries our own `ineligible` literals so `run_patch` can genuinely patch it);
+  never point `AGY_REAL_EXE` at the harness binary itself — the wrapper keys the journal
+  by the real path and would patch the test artifact.
 - Quirk: `src/cli_tests.rs` is **orphaned** — no `mod cli_tests` declaration exists
   anywhere, so its tests never compile or run. Check whether they still match the current
   CLI before wiring the module in.
@@ -42,6 +53,15 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
   `NotApplicable`; `unpatch` still works because it matches backups by sha, not by word.
 - Generated words are collision-guarded against content already in the binary
   (`pick_noncolliding` + splitmix64 reseed).
+- All patch writes go through `lock::with_patch_lock` (lockfile `patch.lock` under
+  `AGFIX_HOME`, create_new, 60 s stale threshold, 15 s deadline): two racing writers
+  would each pick a different random word. Keep the body under the lock; user-facing
+  error strings keep their `run_patch` prefixes.
+- The wrapper (`src/bin/agy-wrapper.rs`) resolves the target via `paths::agy_real_exe`,
+  never `paths::agy_exe` — once installed, PATH resolves `agy` to the shim itself.
+  Test override: `AGY_REAL_EXE`. Error policy: patch failure is fail-closed (refuse to
+  exec stock); wrapper-internal failures that leave a runnable target are fail-open with
+  a stderr warning. All wrapper diagnostics go to stderr only — stdout belongs to real agy.
 
 ## Dependencies (whitelist is deliberate)
 
@@ -56,6 +76,10 @@ fresh-machine builds need a cmake/C toolchain.
 - The real binary is `%LOCALAPPDATA%\agy\bin\agy.exe`. **Never** run `patch`/`unpatch`
   against it, or `endpoint --set`, without explicit per-action user go-ahead. Past
   go-aheads were scoped to specific actions; a new action needs a new ask.
+- Same rule for wrapper bring-up: `wrapper-install` (copies the shim, edits the user
+  PATH registry), `wrapper-uninstall`, and removing `AGY_CLI_DISABLE_AUTO_UPDATE` each
+  need their own go-ahead. `AGY_CLI_DISABLE_AUTO_UPDATE=true` stays in place until the
+  wrapper is proven live; removal is a separate later step.
 - State lives in `%LOCALAPPDATA%\agfix\`: `journal.jsonl`, `backups/<orig-sha>/agy.exe.orig`
   + `meta.json` (meta.json holds `patched_sha`; unpatch matches the *current* file sha
   against it).
