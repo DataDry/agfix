@@ -56,6 +56,21 @@ pub fn agy_exe() -> Option<PathBuf> {
     }
 }
 
+/// The real agy.exe the wrapper execs: %LOCALAPPDATA%\agy\bin\agy.exe.
+/// Env override AGY_REAL_EXE (tests); deliberately NOT [`agy_exe`]: once
+/// wrapper-install runs, PATH resolves `agy` to the wrapper itself.
+pub fn agy_real_exe() -> Option<PathBuf> {
+    if let Some(v) = std::env::var_os("AGY_REAL_EXE") {
+        return Some(PathBuf::from(v));
+    }
+    let fallback = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)?
+        .join("agy")
+        .join("bin")
+        .join("agy.exe");
+    fallback.is_file().then_some(fallback)
+}
+
 /// Test helper: assert a path is inside agfix_home (used by integration tests).
 #[allow(dead_code)]
 pub fn is_within_home(p: &Path) -> bool {

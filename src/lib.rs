@@ -11,5 +11,6 @@ pub mod restore;
 pub mod rules;
 pub mod state;
 pub mod status;
+pub mod wrapper;
 
 pub use cli::{Args, Command, parse};
