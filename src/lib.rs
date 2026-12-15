@@ -4,6 +4,7 @@ pub mod diagnose;
 pub mod digests;
 pub mod endpoint;
 pub mod journal;
+pub mod lock;
 pub mod patch;
 pub mod paths;
 pub mod restore;

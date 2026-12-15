@@ -213,7 +213,10 @@ fn parse_tasklist_pids(csv: &str) -> Vec<String> {
         .collect()
 }
 
-/// Full patch orchestration: read → plan → generate random rename → write → journal.
+/// Full patch orchestration: read → plan → generate random rename → write →
+/// journal, serialized against concurrent writers by the cross-process lock
+/// (see [`crate::lock`]): two racing patches would each pick a different
+/// random word and fight over the file.
 pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
     if !target.is_file() {
         return Err(format!("target not found: {}", target.display()));
@@ -225,7 +228,17 @@ pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
             std::thread::sleep(std::time::Duration::from_millis(1500));
         }
     }
-    let mut data = std::fs::read(target).map_err(|e| format!("read failed: {}", lock_hint(e)))?;
+    crate::lock::with_patch_lock(|| patch_locked(target)).map_err(|e| e.to_string())
+}
+
+/// Patch body, executed while holding the patch lock. Returns io::Result so
+/// the lock guard wraps it; user-facing messages keep their `run_patch`
+/// prefixes via the map_err calls below.
+fn patch_locked(target: &Path) -> std::io::Result<String> {
+    let mut data = std::fs::read(target).map_err(|e| {
+        let e = lock_hint(e);
+        std::io::Error::new(e.kind(), format!("read failed: {e}"))
+    })?;
     let original_sha = digests::bytes_sha256(&data);
     let file_s = target.display().to_string();
 
@@ -236,19 +249,21 @@ pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
         .filter(|e| e.action == "patch")
         .and_then(|e| e.renamed_to)
         .map(String::into_bytes);
-    let plan = plan_for(&data, patched_word.as_deref())?;
+    let plan = plan_for(&data, patched_word.as_deref())
+        .map_err(std::io::Error::other)?;
 
     // Random same-length rename that does not already occur in the binary —
     // a collision would make the state machine unable to tell the patched
     // word from stock occurrences.
-    let (rename, to_i, to_t) = pick_noncolliding(&data)?;
+    let (rename, to_i, to_t) = pick_noncolliding(&data).map_err(std::io::Error::other)?;
 
     let n1 = replace_all_same_len(&mut data, FROM_INELIGIBLE, &to_i);
     let n2 = replace_all_same_len(&mut data, FROM_TIERS, &to_t);
     debug_assert_eq!(n1, plan.changes_ineligible);
     debug_assert_eq!(n2, plan.changes_tiers);
 
-    write_patched(target, &data, &original_sha).map_err(|e| format!("write failed: {e}"))?;
+    write_patched(target, &data, &original_sha)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("write failed: {e}")))?;
 
     // The journal entry is what lets `status` detect a later auto-update
     // (review I-1: production never wrote one, so update detection was dead)
