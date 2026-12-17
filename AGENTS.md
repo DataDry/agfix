@@ -15,7 +15,7 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
 
 - Build: `cargo build --release` → `target\release\agfix.exe` + `target\release\agy-wrapper.exe`
   (wrapper-install copies the latter; both ship side by side)
-- Test: `cargo test` (60 tests: 42 unit + 18 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
+- Test: `cargo test` (63 tests: 45 unit + 18 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
 - Lint: `cargo clippy --all-targets` must stay at 0 warnings (project standard, enforced by convention)
 
 ## Test quirks
@@ -57,6 +57,15 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
   `AGFIX_HOME`, create_new, 60 s stale threshold, 15 s deadline): two racing writers
   would each pick a different random word. Keep the body under the lock; user-facing
   error strings keep their `run_patch` prefixes.
+- `wrapper-install` copies THREE files into `%AGFIX_HOME%\bin` (which leads the user
+  PATH): `agy-wrapper.exe`→`agy.exe` (shim), `agy-wrapper.exe`→`agy-wrapper.exe`
+  (source kept so the installed dir re-syncs itself), `agfix.exe`→`agfix.exe` (CLI on
+  PATH, works without cd). All sha-verified, skipped when identical; running the
+  installed agfix.exe re-copying onto itself is a no-op. Update flow: rebuild, then
+  run `target\release\agfix.exe wrapper-install` from the BUILD dir. `wrapper-uninstall`
+  strips PATH first, then deletes all three best-effort — a file locked by a running
+  process (this very agfix.exe when uninstall comes from the installed copy) is
+  reported as a leftover, not a failure.
 - The wrapper (`src/bin/agy-wrapper.rs`) resolves the target via `paths::agy_real_exe`,
   never `paths::agy_exe` — once installed, PATH resolves `agy` to the shim itself.
   Conversely, `agy_exe()` (agfix's own patch/status/detect target resolution) SKIPS
