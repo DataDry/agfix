@@ -21,7 +21,7 @@ Local git repo: remote `origin` (git@github.com:DataDry/agfix.git), no CI; work 
 ## Test quirks
 
 - Unit tests are in-module (`src/**/*_tests.rs`); integration tests live in `tests/`
-  (`patch_flow`, `status_flow`, `restore_flow`, `rules_snap`, `wrapper_flow`).
+  (`patch_flow`, `status_flow`, `restore_flow`, `clean_flow`, `rules_snap`, `wrapper_flow`).
 - Integration tests isolate all state via the `AGFIX_HOME` env var (see `src/paths.rs`)
   guarded by a per-file `static ENV_LOCK: Mutex<()>`. Env vars are process-global: never
   remove those locks or add new env-dependent tests to the same binary without one.
@@ -60,7 +60,9 @@ Local git repo: remote `origin` (git@github.com:DataDry/agfix.git), no CI; work 
 - All patch writes go through `lock::with_patch_lock` (lockfile `patch.lock` under
   `AGFIX_HOME`, create_new, 60 s stale threshold, 15 s deadline): two racing writers
   would each pick a different random word. Keep the body under the lock; user-facing
-  error strings keep their `run_patch` prefixes.
+  error strings keep their `run_patch` prefixes. `acquire_at` creates the home dir
+  first — on a fresh machine `%LOCALAPPDATA%\agfix` does not exist yet, and without
+  this the first `patch`/`clean` dies with a bare os error 3.
 - Backup hygiene (`src/clean.rs`, CLI `agfix clean [--dry-run]`): a backup survives
   iff its `meta.patched_sha` matches the current sha of a file on disk — journal
   paths plus, for the manual sweep only, `paths::agy_exe()` (lost-journal net).
@@ -70,7 +72,12 @@ Local git repo: remote `origin` (git@github.com:DataDry/agfix.git), no CI; work 
   lock (review I-1): without it a sweep could hash a stock target mid-rename and
   delete the fresh backup whose `patched_sha` was not yet on disk. Hook callers
   ignore lock errors, so contention can only delay pruning. Unusable meta.json →
-  kept, never guessed.
+  kept, never guessed. Journal `file` fields MUST be absolute (review C-1):
+  `run_patch` joins a relative `--file` onto `current_dir()` before journaling
+  (plain join, NOT canonicalize — the Windows `\\?\` prefix would desync the
+  wrapper/journal exact-string matching), and `sweep_inner` refuses to prune at
+  all while any journal entry is relative. Any new journal-writing path must
+  honor this or `clean` can delete the only rollback.
 - `wrapper-install` copies THREE files into `%AGFIX_HOME%\bin` (which leads the user
   PATH): `agy-wrapper.exe`→`agy.exe` (shim), `agy-wrapper.exe`→`agy-wrapper.exe`
   (source kept so the installed dir re-syncs itself), `agfix.exe`→`agfix.exe` (CLI on
@@ -122,8 +129,11 @@ fresh-machine builds need a cmake/C toolchain.
   when in doubt, forbid rather than allow.
 - Plan/design artifacts go in `C:\Users\Aleksey\.opencode\plan` (outside the repo):
   research notes, implementation plan, network-layer conclusions.
-- The SDD ledger `.superpowers/sdd/agfix-implementation-plan/progress.md` (gitignored)
-  records rulings and task outcomes — append to it when completing work.
+- SDD ledgers live in `.superpowers/sdd/<plan-name>/progress.md` (gitignored, one
+  directory per implementation plan — e.g. `agfix-implementation-plan`,
+  `agy-wrapper-implementation-plan`, `agy-backup-cleanup-implementation-plan`);
+  they record rulings and task outcomes — append to the active plan's ledger when
+  completing work.
 
 ## Repo conventions
 
