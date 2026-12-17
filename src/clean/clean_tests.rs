@@ -244,3 +244,25 @@ fn dry_run_deletes_nothing() {
     assert!(backup_dir(&home, "stock1").exists(), "dry run must not delete");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn relative_journal_entry_aborts_sweep() {
+    // Review C-1 hardening: a legacy journal entry written from a relative
+    // `--file` path cannot be resolved from an arbitrary CWD — a missed
+    // resolve would delete the only rollback. Refuse instead.
+    let home = temp_home("relative-entry");
+    make_backup(&home, "stock1", "stale-sha", 50);
+    journal_entry(&home, "agy.exe");
+    let err = super::sweep_inner(
+        &home.join("backups"),
+        &home.join("journal.jsonl"),
+        &[],
+        false,
+        false,
+        &all_missing,
+    )
+    .unwrap_err();
+    assert!(err.contains("relative"), "{err}");
+    assert!(backup_dir(&home, "stock1").exists(), "nothing may be deleted on abort");
+    let _ = std::fs::remove_dir_all(&home);
+}

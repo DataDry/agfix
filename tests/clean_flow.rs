@@ -43,6 +43,15 @@ fn backup_names(home: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Restores the process CWD on drop — set_current_dir is process-global,
+/// so tests that change it must guarantee restoration even on panic.
+struct CwdGuard(std::path::PathBuf);
+impl Drop for CwdGuard {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.0);
+    }
+}
+
 const STALE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 #[test]
@@ -156,4 +165,39 @@ fn journal_append_failure_keeps_fresh_backup() {
     assert_eq!(backup_names(&home).len(), 1, "fresh backup must survive: {msg}");
     let _ = std::fs::remove_dir_all(home.join("journal.jsonl"));
     teardown(&home);
+}
+
+#[test]
+fn relative_file_target_is_made_absolute_in_journal() {
+    // Review C-1: `patch --file agy.exe` from some work dir must journal the
+    // ABSOLUTE path, so a later `clean` from any other CWD still resolves it
+    // and keeps the live backup instead of deleting the only rollback.
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = setup_home("rel-file");
+    let work = std::env::temp_dir().join("agfix-it-rel-file-work");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("agy.exe"), fixture_bytes()).unwrap();
+
+    let old_cwd = std::env::current_dir().unwrap();
+    {
+        let _cwd = CwdGuard(old_cwd.clone());
+        std::env::set_current_dir(&work).unwrap();
+        agfix::apply::run_patch(Path::new("agy.exe"), false).unwrap();
+    } // CWD restored here, even on panic
+
+    let entries = agfix::journal::read_all();
+    let e = entries.iter().find(|x| x.action == "patch").expect("patch entry");
+    assert!(Path::new(&e.file).is_absolute(), "journal must hold an absolute path, got {}", e.file);
+    assert_eq!(
+        Path::new(&e.file).to_string_lossy().to_lowercase(),
+        work.join("agy.exe").to_string_lossy().to_lowercase()
+    );
+
+    // clean from the ORIGINAL cwd (a different one) must keep the live backup.
+    let out = agfix::clean::run(false).unwrap();
+    assert!(out.contains("nothing to prune"), "{out}");
+    assert_eq!(backup_names(&home).len(), 1, "live backup must survive: {out}");
+    teardown(&home);
+    let _ = std::fs::remove_dir_all(&work);
 }

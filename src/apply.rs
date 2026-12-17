@@ -7,7 +7,7 @@ use crate::patch::{self, count, replace_all_same_len, Rename};
 use crate::paths;
 use crate::state::{self, State};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 mod apply_tests;
@@ -220,6 +220,18 @@ fn parse_tasklist_pids(csv: &str) -> Vec<String> {
 /// random word and fight over the file. After a successful patch, stale
 /// backups are pruned best-effort (see [`crate::clean`]).
 pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
+    // Make the target absolute BEFORE anything reaches the journal (review
+    // C-1): a relative `--file` path would be resolved against whatever CWD
+    // a later `clean` runs in, and a missed resolve = deletion of the only
+    // rollback. Plain join, NOT canonicalize — see [`absolute_target`].
+    let owned_target;
+    let target: &Path = match std::env::current_dir() {
+        Ok(cwd) if !target.is_absolute() => {
+            owned_target = absolute_target(target, &cwd);
+            &owned_target
+        }
+        _ => target,
+    };
     if !target.is_file() {
         return Err(format!("target not found: {}", target.display()));
     }
@@ -244,6 +256,18 @@ pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
         _ => msg,
     };
     Ok(msg)
+}
+
+/// Join a possibly-relative target onto `cwd` — review C-1. Plain join, NOT
+/// canonicalize: Windows canonicalization adds a `\\?\` verbatim prefix that
+/// would desync the journal's exact-string matching (the wrapper and status
+/// compare journal `file` strings verbatim).
+fn absolute_target(target: &Path, cwd: &Path) -> PathBuf {
+    if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        cwd.join(target)
+    }
 }
 
 /// Patch body, executed while holding the patch lock. Returns

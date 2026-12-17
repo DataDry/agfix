@@ -155,6 +155,15 @@ fn sweep_inner(
     // the default agy location when sweeping manually.
     let mut candidates: Vec<String> = Vec::new();
     for e in journal::read_all_at(journal_path) {
+        // Review C-1 hardening: a legacy entry written from a relative
+        // `--file` path cannot be resolved from this CWD — a missed resolve
+        // would delete the only rollback. Refuse to prune anything.
+        if !Path::new(&e.file).is_absolute() {
+            return Err(format!(
+                "journal entry with relative path '{}' cannot be resolved from this directory — refusing to prune; rerun `agfix patch` on that file to rewrite it absolute, or remove the stale line from journal.jsonl",
+                e.file
+            ));
+        }
         if !candidates.contains(&e.file) {
             candidates.push(e.file);
         }
