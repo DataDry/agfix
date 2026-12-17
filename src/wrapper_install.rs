@@ -122,6 +122,9 @@ pub(crate) fn copy_wrapper_from(src: &Path, dst: &Path) -> std::io::Result<()> {
         )));
     }
     std::fs::rename(&tmp, dst).map_err(|e| {
+        // Remove the temp copy on failure: a locked destination (a wrapper
+        // instance running from that path) must not leave garbage behind.
+        let _ = std::fs::remove_file(&tmp);
         std::io::Error::new(
             e.kind(),
             format!("{e} — a wrapper instance may be running from that path; close it and retry"),
