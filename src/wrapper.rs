@@ -28,3 +28,13 @@ pub fn classify(current_sha: &str, entry: Option<&journal::Entry>) -> Action {
         _ => Action::Patch,
     }
 }
+
+/// True when a failed `run_patch` should be treated as "a peer already
+/// healed the binary": between our journal read and our lock acquisition, a
+/// concurrent wrapper may have patched the file and appended its entry. Only
+/// a newest entry whose `sha_after` matches the on-disk sha counts — a stale
+/// sha or a non-patch action means the state is genuinely unknown and the
+/// caller must keep its fail-closed behavior.
+pub fn peer_healed(current_sha: &str, entry: Option<&journal::Entry>) -> bool {
+    classify(current_sha, entry) == Action::Skip
+}

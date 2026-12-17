@@ -107,7 +107,12 @@ pub(crate) fn copy_wrapper_from(src: &Path, dst: &Path) -> std::io::Result<()> {
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = dst.with_file_name(".agy-wrapper-copy-tmp.exe");
+    // pid-suffixed: concurrent installs must not collide on the temp name
+    // (house style, same as write_patched; review M-5).
+    let tmp = dst.with_file_name(format!(
+        ".agy-wrapper-copy-tmp-{}.exe",
+        std::process::id()
+    ));
     copy_file(src, &tmp)?;
     let tmp_sha = digests::file_sha256(&tmp)?;
     if tmp_sha != src_sha {
@@ -125,23 +130,65 @@ pub(crate) fn copy_wrapper_from(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// Rewrite the user PATH (registry-backed environment) via PowerShell so the
-/// change broadcasts to running shells. `prepend` puts `dir` first, otherwise
-/// removes it. Not unit-tested: it mutates the real environment.
+/// change broadcasts to running shells (WM_SETTINGCHANGE). The transform
+/// itself runs in Rust — [`path_prepend`]/[`path_strip`], the same functions
+/// the unit tests cover; PowerShell only reads and writes the value (review
+/// C-1/I-2/R-2: an earlier version did the dedup inside a single-quoted PS
+/// string, where `'$d'` is a literal and never matched). After writing, the
+/// value is read back and checked for the directory's presence/absence
+/// (design decision #5). Not unit-tested: it mutates the real environment;
+/// live `wrapper-install` runs are the verification.
+///
+/// Assumption (review R-1): .NET writes REG_SZ. This machine's user PATH is
+/// REG_SZ with no `%VAR%` entries (verified 2026-12-17), so no expandable
+/// references are lost; revisit if the user PATH ever gains `%...%` entries.
 pub fn set_user_path(dir: &Path, prepend: bool) -> std::io::Result<()> {
-    let d = dir.display().to_string().replace('\'', "''");
-    let join = if prepend {
-        "([string[]]@($d) + $parts) -join ';'".to_string()
+    let dir_s = dir.to_string_lossy().into_owned();
+    let current = ps_read_user_path()?;
+    let new = if prepend {
+        path_prepend(&current, &dir_s)
     } else {
-        "($parts) -join ';'".to_string()
+        path_strip(&current, &dir_s)
     };
+    ps_write_user_path(&new)?;
+    // Registry read-back verification.
+    let verified = ps_read_user_path()?;
+    let present = verified
+        .split(';')
+        .any(|p| p.trim().eq_ignore_ascii_case(&dir_s));
+    if present != prepend {
+        return Err(std::io::Error::other(format!(
+            "user PATH verification failed: expected {} to be {} after write",
+            dir.display(),
+            if prepend { "present" } else { "absent" }
+        )));
+    }
+    Ok(())
+}
+
+/// Read the user PATH value (empty string when unset). UTF-8 output encoding
+/// so non-ASCII directory names survive the round trip.
+fn ps_read_user_path() -> std::io::Result<String> {
+    let script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; \
+                  [Console]::Out.Write([Environment]::GetEnvironmentVariable('Path','User'))";
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!(
+            "powershell user PATH read failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Write the user PATH value (broadcasts WM_SETTINGCHANGE). The value is
+/// embedded in a single-quoted PS string: double any embedded quotes.
+fn ps_write_user_path(value: &str) -> std::io::Result<()> {
+    let v = value.replace('\'', "''");
     let script = format!(
-        "$ErrorActionPreference='Stop'; \
-         $d='{d}'; \
-         $cur=[Environment]::GetEnvironmentVariable('Path','User'); \
-         if($null -eq $cur){{$cur=''}}; \
-         $parts=$cur -split ';' | Where-Object {{ $_ -and ($_ -ine '$d') }}; \
-         $new={join}; \
-         [Environment]::SetEnvironmentVariable('Path',$new,'User')"
+        "$ErrorActionPreference='Stop'; [Environment]::SetEnvironmentVariable('Path','{v}','User')"
     );
     let st = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])

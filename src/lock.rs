@@ -15,6 +15,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_DEADLINE: Duration = Duration::from_secs(15);
+/// Stale threshold. Assumption (review M-1): a legitimate patch holds the
+/// lock well under this — hashing plus a rename of a ~300 MB binary takes
+/// well under a second — so a live holder is never reclaimed as stale. If a
+/// holder ever exceeded it, a peer would reclaim the lock and both could
+/// write; accepted, with huge margin.
 const DEFAULT_STALE_AFTER: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 

@@ -5,7 +5,7 @@
 //! wrapper forwarded the exec and propagated the exit code.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -100,5 +100,56 @@ fn missing_real_fails_cleanly() {
     let out = run_wrapper();
     assert_ne!(out.status.code(), Some(0), "missing real agy must not succeed: {out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("not found"), "stderr must explain: {}", String::from_utf8_lossy(&out.stderr));
+    cleanup(&home);
+}
+
+#[test]
+fn two_racing_wrappers_both_proceed() {
+    // Review R-3/I-1: two wrappers launched together on a stock binary must
+    // both end by exec'ing it — the lock loser re-verifies the journal instead
+    // of failing closed with "refusing to run stock binary" over a peer's
+    // fresh patch. The race window is small, so this test is best-effort: its
+    // assertions hold whether the loser takes the Skip path or the re-verify
+    // path, and it fails only on a genuine concurrent false-failure.
+    let _g = ENV_LOCK.lock().unwrap();
+    let home = setup_home("w-race");
+    unsafe {
+        std::env::set_var("AGFIX_HOME", &home);
+    }
+    let target = stock_copy(&home);
+    unsafe { std::env::set_var("AGY_REAL_EXE", &target) };
+
+    let child_a = Command::new(WRAPPER)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let child_b = Command::new(WRAPPER)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out_a = child_a.wait_with_output().unwrap();
+    let out_b = child_b.wait_with_output().unwrap();
+
+    for (name, out) in [("a", &out_a), ("b", &out_b)] {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "wrapper {name} must exec the stand-in: {stderr}");
+        assert!(
+            !stderr.contains("refusing to run stock binary"),
+            "wrapper {name} false-failed on a concurrently patched binary: {stderr}"
+        );
+    }
+    let patches: Vec<_> = agfix::journal::read_all()
+        .into_iter()
+        .filter(|e| e.action == "patch")
+        .collect();
+    assert_eq!(patches.len(), 1, "exactly one re-patch may land: {patches:?}");
+    let data = std::fs::read(&target).unwrap();
+    let word = patches[0]
+        .renamed_to
+        .clone()
+        .expect("patch entry must record renamed_to");
+    assert!(data.windows(10).any(|w| w == word.as_bytes()), "binary must contain the word {word}");
     cleanup(&home);
 }

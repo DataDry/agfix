@@ -15,7 +15,7 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
 
 - Build: `cargo build --release` → `target\release\agfix.exe` + `target\release\agy-wrapper.exe`
   (wrapper-install copies the latter; both ship side by side)
-- Test: `cargo test` (63 tests: 45 unit + 18 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
+- Test: `cargo test` (65 tests: 46 unit + 19 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
 - Lint: `cargo clippy --all-targets` must stay at 0 warnings (project standard, enforced by convention)
 
 ## Test quirks

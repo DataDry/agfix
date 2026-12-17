@@ -1,7 +1,7 @@
 //! Unit tests for the wrapper decision core and the real-agy path helper.
 
 use crate::journal;
-use crate::wrapper::{Action, classify};
+use crate::wrapper::{Action, classify, peer_healed};
 
 fn entry(action: &str, sha_after: &str) -> journal::Entry {
     journal::Entry {
@@ -35,6 +35,19 @@ fn patch_when_sha_after_differs() {
 #[test]
 fn patch_without_journal_entry() {
     assert_eq!(classify("abc", None), Action::Patch);
+}
+
+#[test]
+fn peer_healed_only_when_journal_now_matches_disk() {
+    // The race rescue: after run_patch fails, a peer wrapper's patch entry may
+    // have appeared between our journal read and our lock acquisition. Only a
+    // newest-entry sha that matches the on-disk sha counts as healed.
+    let e = entry("patch", "abc");
+    assert!(peer_healed("abc", Some(&e)), "matching patch entry = healed");
+    let unpatch = entry("unpatch", "abc");
+    assert!(!peer_healed("abc", Some(&unpatch)), "unpatch entry is not a heal");
+    assert!(!peer_healed("xyz", Some(&e)), "stale sha is not a heal");
+    assert!(!peer_healed("abc", None), "missing entry is not a heal");
 }
 
 #[test]

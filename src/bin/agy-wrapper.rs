@@ -47,8 +47,23 @@ fn main() -> ExitCode {
         match agfix::apply::run_patch(&real, false) {
             Ok(msg) => eprintln!("agfix wrapper: re-patched: {msg}"),
             Err(e) => {
-                eprintln!("agfix wrapper: patch failed, refusing to run stock binary: {e}");
-                return ExitCode::FAILURE;
+                // A concurrent wrapper may have patched the binary between our
+                // journal read and our lock acquisition (review I-1). Re-verify
+                // before failing closed: if the journal now matches the
+                // on-disk sha, a peer already healed it — proceed to exec.
+                let healed = match digests::file_sha256(&real) {
+                    Ok(sha) => {
+                        let entry = journal::latest_for(&real.display().to_string());
+                        wrapper::peer_healed(&sha, entry.as_ref())
+                    }
+                    Err(_) => false,
+                };
+                if healed {
+                    eprintln!("agfix wrapper: a concurrent process already re-patched it ({e})");
+                } else {
+                    eprintln!("agfix wrapper: patch failed, refusing to run stock binary: {e}");
+                    return ExitCode::FAILURE;
+                }
             }
         }
     }
@@ -60,6 +75,8 @@ fn main() -> ExitCode {
         .stderr(Stdio::inherit())
         .status()
     {
+        // ExitCode::from takes a u8: child codes outside 0-255 cannot be
+        // represented and truncate (agy exits 0-2 in practice; review M-2).
         Ok(st) => st.code().map_or(ExitCode::FAILURE, |c| ExitCode::from(c as u8)),
         Err(e) => {
             eprintln!("agfix wrapper: failed to exec {}: {e}", real.display());
