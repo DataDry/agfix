@@ -16,6 +16,14 @@ fn fmt_bytes_units() {
     assert_eq!(super::fmt_bytes(999_000_000), "999.0 MB");
 }
 
+#[test]
+fn fmt_bytes_gb_boundary() {
+    // Review M-2: a value that rounds to 1000.0 MB must render as GB,
+    // not as the misleading "1000.0 MB".
+    assert_eq!(super::fmt_bytes(999_960_000), "1.0 GB");
+    assert_eq!(super::fmt_bytes(999_940_000), "999.9 MB");
+}
+
 fn temp_home(name: &str) -> PathBuf {
     let home = std::env::temp_dir().join(format!("agfix-clean-unit-{name}"));
     let _ = std::fs::remove_dir_all(&home);
@@ -265,4 +273,50 @@ fn relative_journal_entry_aborts_sweep() {
     assert!(err.contains("relative"), "{err}");
     assert!(backup_dir(&home, "stock1").exists(), "nothing may be deleted on abort");
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn unreadable_backups_dir_aborts() {
+    // Review M-4: a read_dir failure that is NOT "missing" (e.g. backups
+    // exists but as a file, or access denied) must surface as an error,
+    // not masquerade as "nothing to prune".
+    let home = std::env::temp_dir().join("agfix-clean-unit-backups-file");
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("backups"), b"not a directory").unwrap();
+    let err = super::sweep_inner(
+        &home.join("backups"),
+        &home.join("journal.jsonl"),
+        &[],
+        false,
+        false,
+        &all_missing,
+    )
+    .unwrap_err();
+    assert!(err.contains("backups"), "{err}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn tail_reports_total_delete_failure() {
+    // Review M-3: when every removal failed, the tail must not claim
+    // "nothing to prune" — that reads as an empty store, not a failure.
+    let mut rep = Report::default();
+    rep.failed.push("stock1".into());
+    rep.kept_in_use = 2;
+    let t = super::tail(&rep, false);
+    assert!(t.contains("failed"), "{t}");
+    assert!(!t.contains("nothing to prune"), "{t}");
+    // Sanity: the ordinary tails are unchanged.
+    let rep2 = Report { kept_in_use: 1, ..Default::default() };
+    assert_eq!(super::tail(&rep2, false), "nothing to prune (1 backup(s) in use)");
+    let rep3 = Report {
+        removed: vec![RemovedBackup { sha: "abc".into(), bytes: 10 }],
+        freed_bytes: 10,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::tail(&rep3, false),
+        "pruned 1 backup(s), freed 0.0 MB (0 kept in use)"
+    );
 }
