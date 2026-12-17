@@ -5,9 +5,12 @@
 //! manual sweep only, the default agy location (a lost-journal safety net).
 //! Everything else can never serve `unpatch` again and is deleted.
 //!
-//! No lock is taken: only backups matching no on-disk file are ever deleted;
-//! a concurrent `unpatch`'s target matches its own backup by definition, so
-//! the file it is about to read can never be pruned underneath it.
+//! Sweeps run under the patch lock (review I-1): a patch mid-rename would
+//! otherwise look like "target still stock" to the hash phase while its
+//! fresh backup's meta.json is already on disk — and get pruned, losing the
+//! only rollback. The unpatch direction needs no special care: a restored
+//! target matches its own backup by definition. Hook callers ignore errors,
+//! so a contended lock can only delay pruning, never fail patch/unpatch.
 
 #[cfg(test)]
 mod clean_tests;
@@ -55,16 +58,22 @@ pub fn sweep(home: &Path) -> Result<Report, String> {
 /// `pinned` only — no default-agy net, because the operation just touched
 /// its target and passes its fresh sha as a pin. The pin keeps the new
 /// backup even when the journal append itself failed. Best-effort: callers
-/// ignore `Err` so cleanup can never fail the host operation.
+/// ignore `Err` so cleanup can never fail the host operation. Serialized by
+/// the patch lock like [`run`] (review I-1); under contention it waits out
+/// the lock deadline and then reports Err, which the hooks swallow.
 pub fn prune_after(home: &Path, pinned: &[(&Path, &str)]) -> Result<Report, String> {
-    sweep_inner(
-        &home.join("backups"),
-        &home.join("journal.jsonl"),
-        pinned,
-        false,
-        false,
-        &digests::file_sha256,
-    )
+    crate::lock::with_patch_lock(|| {
+        sweep_inner(
+            &home.join("backups"),
+            &home.join("journal.jsonl"),
+            pinned,
+            false,
+            false,
+            &digests::file_sha256,
+        )
+        .map_err(io::Error::other)
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// Human-readable size: decimal units, one decimal place ("308.2 MB", "1.5 GB").
@@ -78,17 +87,22 @@ pub fn fmt_bytes(b: u64) -> String {
 }
 
 /// CLI entry (`agfix clean [--dry-run]`): sweep the default home and format
-/// the report. `dry_run` previews without deleting.
+/// the report. `dry_run` previews without deleting. Runs under the patch
+/// lock (review I-1) so a patch mid-rename is never raced by a deletion.
 pub fn run(dry_run: bool) -> Result<String, String> {
     let home = paths::agfix_home();
-    let rep = sweep_inner(
-        &home.join("backups"),
-        &home.join("journal.jsonl"),
-        &[],
-        true, // with_default: the lost-journal safety net
-        dry_run,
-        &digests::file_sha256,
-    )?;
+    let rep = crate::lock::with_patch_lock(|| {
+        sweep_inner(
+            &home.join("backups"),
+            &home.join("journal.jsonl"),
+            &[],
+            true, // with_default: the lost-journal safety net
+            dry_run,
+            &digests::file_sha256,
+        )
+        .map_err(io::Error::other)
+    })
+    .map_err(|e| e.to_string())?;
     let mut out = String::new();
     for r in &rep.removed {
         let verb = if dry_run { "would remove" } else { "removed" };

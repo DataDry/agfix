@@ -183,13 +183,20 @@ fn clean_blocks_while_lock_held() {
     std::fs::write(fakebin.join("agy.exe"), b"fake").unwrap();
     let old_path = std::env::var_os("PATH");
     unsafe { std::env::set_var("PATH", &fakebin) };
-    let holder = std::thread::spawn(|| {
+    // The holder signals from INSIDE the lock closure: by the time the
+    // signal arrives, the lock is definitely held. Without this handshake
+    // the main thread can win the acquisition race and the timing assert
+    // measures nothing.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
         agfix::lock::with_patch_lock(|| {
+            let _ = tx.send(());
             std::thread::sleep(std::time::Duration::from_millis(800));
             Ok(())
         })
         .unwrap();
     });
+    rx.recv().unwrap();
     let start = std::time::Instant::now();
     let out = agfix::clean::run(false).unwrap();
     let elapsed = start.elapsed();
@@ -214,13 +221,17 @@ fn prune_after_blocks_while_lock_held() {
     // Same serialization for the auto-prune hooks.
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = setup_home("prune-lock");
-    let holder = std::thread::spawn(|| {
+    // Same in-closure handshake as clean_blocks_while_lock_held.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
         agfix::lock::with_patch_lock(|| {
+            let _ = tx.send(());
             std::thread::sleep(std::time::Duration::from_millis(800));
             Ok(())
         })
         .unwrap();
     });
+    rx.recv().unwrap();
     let start = std::time::Instant::now();
     let _rep = agfix::clean::prune_after(&home, &[]).unwrap();
     let elapsed = start.elapsed();
