@@ -110,9 +110,10 @@ fresh-machine builds need a cmake/C toolchain.
   against it, or `endpoint --set`, without explicit per-action user go-ahead. Past
   go-aheads were scoped to specific actions; a new action needs a new ask.
 - Same rule for wrapper bring-up: `wrapper-install` (copies the shim, edits the user
-  PATH registry), `wrapper-uninstall`, and removing `AGY_CLI_DISABLE_AUTO_UPDATE` each
-  need their own go-ahead. `AGY_CLI_DISABLE_AUTO_UPDATE=true` stays in place until the
-  wrapper is proven live; removal is a separate later step.
+  PATH registry) and `wrapper-uninstall` each need their own go-ahead.
+  `AGY_CLI_DISABLE_AUTO_UPDATE` is already removed (registry verified clean on
+  2026-12-17; README treats it as historical): the wrapper is proven live, so
+  auto-updates are allowed again — the shim re-patches after each silent update.
 - State lives in `%LOCALAPPDATA%\agfix\`: `journal.jsonl`, `backups/<orig-sha>/agy.exe.orig`
   + `meta.json` (meta.json holds `patched_sha`; unpatch matches the *current* file sha
   against it).
