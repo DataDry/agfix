@@ -15,7 +15,7 @@ Local git repo: remote `origin` (git@github.com:DataDry/agfix.git), no CI; work 
 
 - Build: `cargo build --release` → `target\release\agfix.exe` + `target\release\agy-wrapper.exe`
   (wrapper-install copies both into `%AGFIX_HOME%\bin`, plus the shim as `agy.exe`; see the invariants below)
-- Test: `cargo test` (91 tests: 60 unit + 31 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
+- Test: `cargo test` (98 tests: 67 unit + 31 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
 - Lint: `cargo clippy --all-targets` must stay at 0 warnings (project standard, enforced by convention)
 
 ## Test quirks
@@ -38,9 +38,6 @@ Local git repo: remote `origin` (git@github.com:DataDry/agfix.git), no CI; work 
   poison-tolerant (`unwrap_or_else(|e| e.into_inner())`) so one panicking test does
   not cascade PoisonErrors through the rest. Its manual-sweep tests hash the real
   agy via the `agy_exe()` net (~0.5 s each) — read-only, by design.
-- Quirk: `src/cli_tests.rs` is **orphaned** — no `mod cli_tests` declaration exists
-  anywhere, so its tests never compile or run. Check whether they still match the current
-  CLI before wiring the module in.
 
 ## Patch design invariants (verified in code — don't break)
 

@@ -1,5 +1,8 @@
 //! Hand-rolled argument parsing (no clap; dependency whitelist).
 
+#[cfg(test)]
+mod cli_tests;
+
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

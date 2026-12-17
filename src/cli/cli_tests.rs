@@ -1,4 +1,6 @@
-use agfix::{Args, Command, parse};
+//! Unit tests for the hand-rolled CLI parsing (pure logic — no env, no FS).
+
+use super::{Command, parse};
 
 #[test]
 fn parses_bare_command() {
@@ -20,6 +22,9 @@ fn parses_all_commands() {
         ("diagnose", "Diagnose"),
         ("endpoint", "Endpoint { set: false }"),
         ("rules", "Rules"),
+        ("wrapper-install", "WrapperInstall"),
+        ("wrapper-uninstall", "WrapperUninstall"),
+        ("clean", "Clean { dry_run: false }"),
     ] {
         let a = parse(&["agfix".into(), name.into()]).unwrap();
         let got = format!("{:?}", a.command);
@@ -48,9 +53,28 @@ fn parses_flags() {
 }
 
 #[test]
+fn set_flag_only_valid_with_endpoint() {
+    let err = parse(&["agfix".into(), "patch".into(), "--set".into()]).unwrap_err();
+    assert!(err.contains("--set"), "{err}");
+    let a = parse(&["agfix".into(), "endpoint".into(), "--set".into()]).unwrap();
+    assert_eq!(a.command, Command::Endpoint { set: true });
+}
+
+#[test]
 fn unknown_command_errors_listing_commands() {
     let err = parse(&["agfix".into(), "bogus".into()]).unwrap_err();
-    for cmd in ["detect", "patch", "unpatch", "status", "diagnose", "endpoint", "rules"] {
+    for cmd in [
+        "detect",
+        "patch",
+        "unpatch",
+        "status",
+        "diagnose",
+        "endpoint",
+        "rules",
+        "wrapper-install",
+        "wrapper-uninstall",
+        "clean",
+    ] {
         assert!(err.contains(cmd), "error must list {cmd}: {err}");
     }
 }
