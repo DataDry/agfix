@@ -9,13 +9,13 @@ region gate from the Antigravity CLI (`agy.exe`) by same-length protobuf field-n
 renames, plus network diagnostics and v2rayN/xray/sing-box routing-rule snippets.
 The second binary, `agy-wrapper`, is a PATH shim installed as `agy.exe` that
 re-patches the real binary after silent self-updates, then execs it.
-Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
+Local git repo: remote `origin` (git@github.com:DataDry/agfix.git), no CI; work happens on branch `agfix-impl`.
 
 ## Commands
 
 - Build: `cargo build --release` → `target\release\agfix.exe` + `target\release\agy-wrapper.exe`
   (wrapper-install copies both into `%AGFIX_HOME%\bin`, plus the shim as `agy.exe`; see the invariants below)
-- Test: `cargo test` (80 tests: 54 unit + 26 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
+- Test: `cargo test` (88 tests: 59 unit + 29 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
 - Lint: `cargo clippy --all-targets` must stay at 0 warnings (project standard, enforced by convention)
 
 ## Test quirks
@@ -66,9 +66,11 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
   paths plus, for the manual sweep only, `paths::agy_exe()` (lost-journal net).
   Best-effort hooks in `run_patch`/`run_unpatch`: errors ignored, cleanup can never
   fail the host operation; the hooks pin the fresh sha so a failed journal append
-  cannot get the new backup pruned. No lock: only backups matching no on-disk file
-  are ever deleted — an `unpatch` target matches its own backup by definition.
-  Unusable meta.json → kept, never guessed.
+  cannot get the new backup pruned. Sweeps (`run`/`prune_after`) run under the patch
+  lock (review I-1): without it a sweep could hash a stock target mid-rename and
+  delete the fresh backup whose `patched_sha` was not yet on disk. Hook callers
+  ignore lock errors, so contention can only delay pruning. Unusable meta.json →
+  kept, never guessed.
 - `wrapper-install` copies THREE files into `%AGFIX_HOME%\bin` (which leads the user
   PATH): `agy-wrapper.exe`→`agy.exe` (shim), `agy-wrapper.exe`→`agy-wrapper.exe`
   (source kept so the installed dir re-syncs itself), `agfix.exe`→`agfix.exe` (CLI on
