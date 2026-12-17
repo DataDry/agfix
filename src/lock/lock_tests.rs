@@ -19,6 +19,21 @@ fn lock_path(home: &Path) -> std::path::PathBuf {
 }
 
 #[test]
+fn acquire_creates_missing_home() {
+    // Fresh-machine first run: the home dir does not exist yet; creating the
+    // lock file must not fail with os error 3 (review finding). Catches a
+    // regression where acquire_at stops ensuring the home directory.
+    let home = std::env::temp_dir().join("agfix-lock-fresh-home");
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(!home.exists());
+    let guard = acquire_at(&home, Duration::from_secs(1), Duration::from_secs(60));
+    assert!(guard.is_ok(), "lock on a missing home must create it: {guard:?}");
+    drop(guard);
+    assert!(!lock_path(&home).exists(), "guard drop must remove the lock file");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn second_acquire_times_out_while_lock_held() {
     let home = temp_home("held");
     // Fresh lock file held by "another process".

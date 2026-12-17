@@ -41,12 +41,17 @@ pub(crate) fn with_patch_lock_at<R>(
 
 /// Acquire the lock file `home/patch.lock`, retrying until `deadline` and
 /// reclaiming locks older than `stale_after`. A timeout is an Err mentioning
-/// "patch lock held"; other filesystem errors propagate unchanged.
+/// "patch lock held"; other filesystem errors propagate unchanged. The home
+/// directory is created first: on a fresh machine it does not exist yet, and
+/// the lock must not die with a bare os error 3 (review finding).
 pub(crate) fn acquire_at(
     home: &Path,
     deadline: Duration,
     stale_after: Duration,
 ) -> std::io::Result<LockGuard> {
+    std::fs::create_dir_all(home).map_err(|e| {
+        Error::other(format!("cannot create agfix home {}: {e}", home.display()))
+    })?;
     let path = home.join("patch.lock");
     let start = SystemTime::now();
     loop {

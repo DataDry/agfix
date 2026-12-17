@@ -100,6 +100,25 @@ fn clean_without_backups_dir_is_noop() {
 }
 
 #[test]
+fn clean_on_fresh_home_is_noop() {
+    // Fresh machine: %LOCALAPPDATA%\agfix does not exist yet. clean must
+    // report "nothing to prune" gracefully, not os error 3 from the lock
+    // (review finding; side effect of I-1 putting the lock before any
+    // ensure_dirs). Hashes the real agy via the safety net — read-only.
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = std::env::temp_dir().join("agfix-it-fresh-clean-home");
+    let _ = std::fs::remove_dir_all(&home);
+    assert!(!home.exists());
+    unsafe { std::env::set_var("AGFIX_HOME", &home) };
+
+    let out = agfix::clean::run(false).unwrap();
+    assert!(out.contains("nothing to prune"), "{out}");
+
+    unsafe { std::env::remove_var("AGFIX_HOME") };
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn parse_clean_and_dry_run() {
     let a = agfix::parse(&["agfix".into(), "clean".into()]).unwrap();
     assert_eq!(a.command, agfix::Command::Clean { dry_run: false });

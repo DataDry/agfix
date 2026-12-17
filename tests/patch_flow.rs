@@ -40,6 +40,37 @@ fn locked_or_unwritable_target_errors() {
 }
 
 #[test]
+fn patch_on_fresh_home_works() {
+    // Fresh machine: %LOCALAPPDATA%\agfix does not exist yet. The lock must
+    // create it instead of failing with os error 3 (review finding). Covers
+    // the whole chain: lock → backup → journal → prune hook.
+    let _g = ENV_LOCK.lock().unwrap();
+    let home = std::env::temp_dir().join("agfix-it-fresh-home");
+    let work = std::env::temp_dir().join("agfix-it-fresh-patch-work");
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).unwrap();
+    let target = work.join("agy.exe");
+    write_fixture(&target);
+    let original = fixture_bytes();
+    unsafe { std::env::set_var("AGFIX_HOME", &home) };
+
+    let msg = agfix::apply::run_patch(&target, false).unwrap();
+    assert!(msg.contains("patched"), "{msg}");
+    assert!(home.is_dir(), "the lock must create the home dir");
+    let orig_sha = agfix::digests::bytes_sha256(&original);
+    assert!(
+        home.join("backups").join(&orig_sha).join("agy.exe.orig").is_file(),
+        "backup missing on a fresh home"
+    );
+    assert!(!agfix::journal::read_all().is_empty(), "journal must hold the patch entry");
+
+    unsafe { std::env::remove_var("AGFIX_HOME") };
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
 fn patch_flow_end_to_end() {
     let _g = ENV_LOCK.lock().unwrap();
     let home = setup_home("flow");
