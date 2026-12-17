@@ -89,8 +89,8 @@ fn help_text() -> String {
          diagnose   Network probes + classify pasted agy output\n  \
          endpoint   Set/unset CLOUD_CODE_URL env var (--set to set)\n  \
          rules      Print routing-rule snippets for v2rayN/xray/sing-box\n  \
-         wrapper-install  Install the agy.exe PATH shim (re-patches after updates)\n  \
-         wrapper-uninstall Remove the shim and its user-PATH entry\n\n\
+         wrapper-install  Install agy.exe shim + agfix.exe into PATH (self-heals after updates)\n  \
+         wrapper-uninstall Remove them and their user-PATH entry\n\n\
          Options:\n  \
          --file PATH    Target binary (default: located agy.exe)\n  \
          --force-kill   Stop running agy processes before patching\n  \
