@@ -35,9 +35,20 @@ pub fn ensure_dirs() -> std::io::Result<()> {
 }
 
 /// Locate agy.exe: PATH entries first, then %LOCALAPPDATA%\agy\bin\agy.exe.
+/// The wrapper's own install directory (`<agfix_home>\bin`) is skipped: after
+/// `wrapper-install` it leads PATH and holds the shim, not the real agy —
+/// patching or inspecting the shim as if it were the target would be wrong.
 pub fn agy_exe() -> Option<PathBuf> {
+    let shim_dir = agfix_home().join("bin");
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
+            if dir
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(shim_dir.as_os_str().to_string_lossy().as_ref())
+            {
+                continue;
+            }
             let cand = dir.join("agy.exe");
             if cand.is_file() {
                 return Some(cand);

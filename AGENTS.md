@@ -15,7 +15,7 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
 
 - Build: `cargo build --release` → `target\release\agfix.exe` + `target\release\agy-wrapper.exe`
   (wrapper-install copies the latter; both ship side by side)
-- Test: `cargo test` (59 tests: 41 unit + 18 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
+- Test: `cargo test` (60 tests: 42 unit + 18 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
 - Lint: `cargo clippy --all-targets` must stay at 0 warnings (project standard, enforced by convention)
 
 ## Test quirks
@@ -59,6 +59,9 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
   error strings keep their `run_patch` prefixes.
 - The wrapper (`src/bin/agy-wrapper.rs`) resolves the target via `paths::agy_real_exe`,
   never `paths::agy_exe` — once installed, PATH resolves `agy` to the shim itself.
+  Conversely, `agy_exe()` (agfix's own patch/status/detect target resolution) SKIPS
+  `<agfix_home>\bin` so those commands never inspect or patch the shim; without the
+  skip, agfix would operate on its own launcher after `wrapper-install`.
   Test override: `AGY_REAL_EXE`. Error policy: patch failure is fail-closed (refuse to
   exec stock); wrapper-internal failures that leave a runnable target are fail-open with
   a stderr warning. All wrapper diagnostics go to stderr only — stdout belongs to real agy.

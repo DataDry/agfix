@@ -52,3 +52,48 @@ fn agy_exe_returns_option() {
         assert!(p.ends_with("agy.exe"));
     }
 }
+
+#[test]
+fn agy_exe_skips_wrapper_install_dir() {
+    // After `wrapper-install`, <agfix_home>/bin leads PATH and holds the shim,
+    // not the real agy: agy_exe must skip it and find the next candidate.
+    let _g = ENV_LOCK.lock().unwrap();
+    let home = std::env::temp_dir().join("agfix-test-paths-shimdir");
+    let shim_dir = home.join("bin");
+    let real_dir = std::env::temp_dir().join("agfix-test-paths-shimdir-real");
+    let empty_local = std::env::temp_dir().join("agfix-test-paths-shimdir-local");
+    for d in [&home, &shim_dir, &real_dir, &empty_local] {
+        let _ = std::fs::remove_dir_all(d);
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(shim_dir.join("agy.exe"), b"shim-not-real").unwrap();
+    std::fs::write(real_dir.join("agy.exe"), b"real-agy").unwrap();
+
+    let saved_path = std::env::var_os("PATH");
+    let saved_local = std::env::var_os("LOCALAPPDATA");
+    unsafe {
+        std::env::set_var("AGFIX_HOME", &home);
+        // Isolate the %LOCALAPPDATA% fallback so the test passes anywhere.
+        std::env::set_var("LOCALAPPDATA", &empty_local);
+        std::env::set_var(
+            "PATH",
+            format!("{};{}", shim_dir.display(), real_dir.display()),
+        );
+    }
+    let found = super::agy_exe();
+    unsafe {
+        match saved_path {
+            Some(p) => std::env::set_var("PATH", p),
+            None => std::env::remove_var("PATH"),
+        }
+        match saved_local {
+            Some(l) => std::env::set_var("LOCALAPPDATA", l),
+            None => std::env::remove_var("LOCALAPPDATA"),
+        }
+        std::env::remove_var("AGFIX_HOME");
+    }
+    for d in [&home, &real_dir, &empty_local] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    assert_eq!(found, Some(real_dir.join("agy.exe")));
+}
