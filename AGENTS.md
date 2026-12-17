@@ -15,7 +15,7 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
 
 - Build: `cargo build --release` → `target\release\agfix.exe` + `target\release\agy-wrapper.exe`
   (wrapper-install copies both into `%AGFIX_HOME%\bin`, plus the shim as `agy.exe`; see the invariants below)
-- Test: `cargo test` (65 tests: 46 unit + 19 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
+- Test: `cargo test` (80 tests: 54 unit + 26 integration). Single file: `cargo test --test patch_flow`; single test: `cargo test <name>`
 - Lint: `cargo clippy --all-targets` must stay at 0 warnings (project standard, enforced by convention)
 
 ## Test quirks
@@ -34,6 +34,10 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
   args, carries our own `ineligible` literals so `run_patch` can genuinely patch it);
   never point `AGY_REAL_EXE` at the harness binary itself — the wrapper keys the journal
   by the real path and would patch the test artifact.
+- `clean_flow` follows the same AGFIX_HOME + ENV_LOCK pattern; its lock is
+  poison-tolerant (`unwrap_or_else(|e| e.into_inner())`) so one panicking test does
+  not cascade PoisonErrors through the rest. Its manual-sweep tests hash the real
+  agy via the `agy_exe()` net (~0.5 s each) — read-only, by design.
 - Quirk: `src/cli_tests.rs` is **orphaned** — no `mod cli_tests` declaration exists
   anywhere, so its tests never compile or run. Check whether they still match the current
   CLI before wiring the module in.
@@ -57,6 +61,14 @@ Local git repo: no remote, no CI; work happens on branch `agfix-impl`.
   `AGFIX_HOME`, create_new, 60 s stale threshold, 15 s deadline): two racing writers
   would each pick a different random word. Keep the body under the lock; user-facing
   error strings keep their `run_patch` prefixes.
+- Backup hygiene (`src/clean.rs`, CLI `agfix clean [--dry-run]`): a backup survives
+  iff its `meta.patched_sha` matches the current sha of a file on disk — journal
+  paths plus, for the manual sweep only, `paths::agy_exe()` (lost-journal net).
+  Best-effort hooks in `run_patch`/`run_unpatch`: errors ignored, cleanup can never
+  fail the host operation; the hooks pin the fresh sha so a failed journal append
+  cannot get the new backup pruned. No lock: only backups matching no on-disk file
+  are ever deleted — an `unpatch` target matches its own backup by definition.
+  Unusable meta.json → kept, never guessed.
 - `wrapper-install` copies THREE files into `%AGFIX_HOME%\bin` (which leads the user
   PATH): `agy-wrapper.exe`→`agy.exe` (shim), `agy-wrapper.exe`→`agy-wrapper.exe`
   (source kept so the installed dir re-syncs itself), `agfix.exe`→`agfix.exe` (CLI on
