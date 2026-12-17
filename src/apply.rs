@@ -1,5 +1,6 @@
 //! Patch application: plan, backup, atomic write, journal entry (IO layer).
 
+use crate::clean;
 use crate::digests;
 use crate::journal;
 use crate::patch::{self, count, replace_all_same_len, Rename};
@@ -216,7 +217,8 @@ fn parse_tasklist_pids(csv: &str) -> Vec<String> {
 /// Full patch orchestration: read → plan → generate random rename → write →
 /// journal, serialized against concurrent writers by the cross-process lock
 /// (see [`crate::lock`]): two racing patches would each pick a different
-/// random word and fight over the file.
+/// random word and fight over the file. After a successful patch, stale
+/// backups are pruned best-effort (see [`crate::clean`]).
 pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
     if !target.is_file() {
         return Err(format!("target not found: {}", target.display()));
@@ -228,13 +230,27 @@ pub fn run_patch(target: &Path, force_kill: bool) -> Result<String, String> {
             std::thread::sleep(std::time::Duration::from_millis(1500));
         }
     }
-    crate::lock::with_patch_lock(|| patch_locked(target)).map_err(|e| e.to_string())
+    let (msg, sha_after) = crate::lock::with_patch_lock(|| patch_locked(target))
+        .map_err(|e| e.to_string())?;
+    // Best-effort prune AFTER the lock is released. The pin (the fresh sha we
+    // just computed) keeps the new backup even when the journal append itself
+    // failed (review focus 1). Cleanup must never fail the host operation.
+    let msg = match clean::prune_after(&paths::agfix_home(), &[(target, sha_after.as_str())]) {
+        Ok(rep) if !rep.removed.is_empty() => format!(
+            "{msg}; pruned {} stale backup(s), freed {}",
+            rep.removed.len(),
+            clean::fmt_bytes(rep.freed_bytes)
+        ),
+        _ => msg,
+    };
+    Ok(msg)
 }
 
-/// Patch body, executed while holding the patch lock. Returns io::Result so
-/// the lock guard wraps it; user-facing messages keep their `run_patch`
-/// prefixes via the map_err calls below.
-fn patch_locked(target: &Path) -> std::io::Result<String> {
+/// Patch body, executed while holding the patch lock. Returns
+/// `(message, sha_after)` so the caller can pin the fresh backup when
+/// pruning; io::Result so the lock guard wraps it; user-facing messages keep
+/// their `run_patch` prefixes via the map_err calls below.
+fn patch_locked(target: &Path) -> std::io::Result<(String, String)> {
     let mut data = std::fs::read(target).map_err(|e| {
         let e = lock_hint(e);
         std::io::Error::new(e.kind(), format!("read failed: {e}"))
@@ -269,23 +285,27 @@ fn patch_locked(target: &Path) -> std::io::Result<String> {
     // (review I-1: production never wrote one, so update detection was dead)
     // and lets `status` find the random word (design change 2026-12-15).
     let word = String::from_utf8_lossy(&to_i).into_owned();
+    let sha_after = digests::bytes_sha256(&data);
     let mut journal_note = String::new();
     if let Err(e) = journal::append(&journal::Entry {
         ts: now_ts(),
         action: "patch".into(),
         file: file_s,
         sha_before: original_sha.clone(),
-        sha_after: digests::bytes_sha256(&data),
+        sha_after: sha_after.clone(),
         renamed_to: Some(word.clone()),
     }) {
         journal_note = format!(" (warning: journal append failed: {e})");
     }
 
-    Ok(format!(
-        "patched {}: {}x ineligible→{word}, {}x ineligible_tiers→{word}_tiers (letter '{}'→'{}' at position {}); backup at backups/{}{journal_note}",
-        target.display(), n1, n2,
-        char::from(patch::STOCK_WORD[rename.pos]), char::from(rename.letter), rename.pos,
-        original_sha
+    Ok((
+        format!(
+            "patched {}: {}x ineligible→{word}, {}x ineligible_tiers→{word}_tiers (letter '{}'→'{}' at position {}); backup at backups/{}{journal_note}",
+            target.display(), n1, n2,
+            char::from(patch::STOCK_WORD[rename.pos]), char::from(rename.letter), rename.pos,
+            original_sha
+        ),
+        sha_after,
     ))
 }
 

@@ -1,5 +1,6 @@
 //! Unpatch: restore the original binary from backup with verification.
 
+use crate::clean;
 use crate::apply::lock_hint;
 use crate::digests;
 use crate::journal;
@@ -86,6 +87,11 @@ pub fn run_unpatch(target: &Path) -> Result<String, String> {
         sha_after: orig_sha.clone(),
         renamed_to: None,
     });
+
+    // Best-effort prune: the restored stock file no longer matches this
+    // backup's patched_sha, so it is dead weight the moment it is back.
+    // Cleanup must never fail unpatch.
+    let _ = clean::prune_after(&paths::agfix_home(), &[(target, orig_sha.as_str())]);
 
     Ok(format!(
         "restored original binary (sha {}) from backup; verified byte-exact",
