@@ -168,6 +168,71 @@ fn journal_append_failure_keeps_fresh_backup() {
 }
 
 #[test]
+fn clean_blocks_while_lock_held() {
+    // Review I-1: the manual sweep must run under the patch lock, so a backup
+    // can never be pruned while a patch is mid-rename. The holder simulates
+    // an in-flight patch; clean must wait for it instead of racing.
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = setup_home("clean-lock");
+    // Keep the agy_exe() net fast and deterministic: point PATH at a tiny
+    // fake agy instead of the real 310 MB binary (whose hash alone would
+    // outlast the lock hold and mask a missing lock).
+    let fakebin = std::env::temp_dir().join("agfix-it-clean-lock-bin");
+    let _ = std::fs::remove_dir_all(&fakebin);
+    std::fs::create_dir_all(&fakebin).unwrap();
+    std::fs::write(fakebin.join("agy.exe"), b"fake").unwrap();
+    let old_path = std::env::var_os("PATH");
+    unsafe { std::env::set_var("PATH", &fakebin) };
+    let holder = std::thread::spawn(|| {
+        agfix::lock::with_patch_lock(|| {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            Ok(())
+        })
+        .unwrap();
+    });
+    let start = std::time::Instant::now();
+    let out = agfix::clean::run(false).unwrap();
+    let elapsed = start.elapsed();
+    unsafe {
+        match old_path {
+            Some(p) => std::env::set_var("PATH", p),
+            None => std::env::remove_var("PATH"),
+        }
+    };
+    let _ = std::fs::remove_dir_all(&fakebin);
+    holder.join().unwrap();
+    assert!(
+        elapsed >= std::time::Duration::from_millis(700),
+        "clean must wait for the patch lock: {elapsed:?}"
+    );
+    assert!(out.contains("nothing to prune"), "{out}");
+    teardown(&home);
+}
+
+#[test]
+fn prune_after_blocks_while_lock_held() {
+    // Same serialization for the auto-prune hooks.
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = setup_home("prune-lock");
+    let holder = std::thread::spawn(|| {
+        agfix::lock::with_patch_lock(|| {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            Ok(())
+        })
+        .unwrap();
+    });
+    let start = std::time::Instant::now();
+    let _rep = agfix::clean::prune_after(&home, &[]).unwrap();
+    let elapsed = start.elapsed();
+    holder.join().unwrap();
+    assert!(
+        elapsed >= std::time::Duration::from_millis(700),
+        "prune_after must wait for the patch lock: {elapsed:?}"
+    );
+    teardown(&home);
+}
+
+#[test]
 fn relative_file_target_is_made_absolute_in_journal() {
     // Review C-1: `patch --file agy.exe` from some work dir must journal the
     // ABSOLUTE path, so a later `clean` from any other CWD still resolves it
