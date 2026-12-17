@@ -56,6 +56,7 @@ fn dispatch(args: &Args) -> Result<String, String> {
         }
         Command::WrapperInstall => agfix::wrapper_install::run_install(),
         Command::WrapperUninstall => agfix::wrapper_install::run_uninstall(),
+        Command::Clean { dry_run } => agfix::clean::run(dry_run),
         Command::Detect => {
             let target = match &args.file {
                 Some(f) => f.clone(),

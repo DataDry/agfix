@@ -9,6 +9,13 @@ use std::path::{Path, PathBuf};
 #[allow(dead_code)]
 fn _type_anchor(_: Report, _: RemovedBackup) {}
 
+#[test]
+fn fmt_bytes_units() {
+    assert_eq!(super::fmt_bytes(308_200_680), "308.2 MB");
+    assert_eq!(super::fmt_bytes(1_500_000_000), "1.5 GB");
+    assert_eq!(super::fmt_bytes(999_000_000), "999.0 MB");
+}
+
 fn temp_home(name: &str) -> PathBuf {
     let home = std::env::temp_dir().join(format!("agfix-clean-unit-{name}"));
     let _ = std::fs::remove_dir_all(&home);

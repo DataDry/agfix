@@ -67,6 +67,72 @@ pub fn prune_after(home: &Path, pinned: &[(&Path, &str)]) -> Result<Report, Stri
     )
 }
 
+/// Human-readable size: decimal units, one decimal place ("308.2 MB", "1.5 GB").
+pub fn fmt_bytes(b: u64) -> String {
+    let f = b as f64;
+    if f >= 1e9 {
+        format!("{:.1} GB", f / 1e9)
+    } else {
+        format!("{:.1} MB", f / 1e6)
+    }
+}
+
+/// CLI entry (`agfix clean [--dry-run]`): sweep the default home and format
+/// the report. `dry_run` previews without deleting.
+pub fn run(dry_run: bool) -> Result<String, String> {
+    let home = paths::agfix_home();
+    let rep = sweep_inner(
+        &home.join("backups"),
+        &home.join("journal.jsonl"),
+        &[],
+        true, // with_default: the lost-journal safety net
+        dry_run,
+        &digests::file_sha256,
+    )?;
+    let mut out = String::new();
+    for r in &rep.removed {
+        let verb = if dry_run { "would remove" } else { "removed" };
+        out.push_str(&format!(
+            "{verb} backups/{sha}… ({bytes})\n",
+            sha = &r.sha[..16.min(r.sha.len())],
+            bytes = fmt_bytes(r.bytes)
+        ));
+    }
+    for name in &rep.kept_unknown {
+        out.push_str(&format!("kept {name} (unverifiable meta — left in place)\n"));
+    }
+    if rep.removed.is_empty() {
+        if rep.kept_in_use > 0 {
+            out.push_str(&format!(
+                "nothing to prune ({} backup(s) in use)",
+                rep.kept_in_use
+            ));
+        } else {
+            out.push_str("nothing to prune");
+        }
+    } else if dry_run {
+        out.push_str(&format!(
+            "{} backup(s) would be removed ({} kept in use)",
+            rep.removed.len(),
+            rep.kept_in_use
+        ));
+    } else {
+        out.push_str(&format!(
+            "pruned {} backup(s), freed {} ({} kept in use)",
+            rep.removed.len(),
+            fmt_bytes(rep.freed_bytes),
+            rep.kept_in_use
+        ));
+    }
+    if !rep.failed.is_empty() {
+        out.push_str(&format!(
+            "\nWARNING: could not remove: {}",
+            rep.failed.join(", ")
+        ));
+    }
+    Ok(out)
+}
+
 /// The whole sweep with every dependency injected: `hash` is a test seam
 /// (the real one is [`digests::file_sha256`]), `dry` reports without
 /// deleting, `with_default` adds [`paths::agy_exe`] to the path set.
