@@ -3,6 +3,7 @@
 use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
@@ -27,7 +28,13 @@ pub fn append(e: &Entry) -> std::io::Result<()> {
 
 /// Read all valid entries; corrupt lines are skipped silently.
 pub fn read_all() -> Vec<Entry> {
-    let Ok(text) = std::fs::read_to_string(paths::journal_path()) else {
+    read_all_at(&paths::journal_path())
+}
+
+/// [`read_all`] against an explicit path — lets callers with an injected
+/// home (unit tests) avoid the env-dependent [`paths::journal_path`].
+pub fn read_all_at(path: &Path) -> Vec<Entry> {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
     text.lines().filter_map(|l| serde_json::from_str::<Entry>(l).ok()).collect()

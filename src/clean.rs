@@ -1,0 +1,168 @@
+//! Backup hygiene: prune superseded stock-binary backups.
+//!
+//! Criterion (conservative): a backup survives iff its `meta.patched_sha`
+//! matches the current sha of a file on disk — journal paths plus, for the
+//! manual sweep only, the default agy location (a lost-journal safety net).
+//! Everything else can never serve `unpatch` again and is deleted.
+//!
+//! No lock is taken: only backups matching no on-disk file are ever deleted;
+//! a concurrent `unpatch`'s target matches its own backup by definition, so
+//! the file it is about to read can never be pruned underneath it.
+
+#[cfg(test)]
+mod clean_tests;
+
+use crate::{digests, journal, paths};
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// One backup removed by a sweep (dry runs report what WOULD be removed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedBackup {
+    pub sha: String,
+    pub bytes: u64,
+}
+
+/// Outcome of one sweep. `removed` holds actual removals (or would-be
+/// removals in dry mode); `failed` lists directories whose deletion errored
+/// and are NOT counted in `removed`/`freed_bytes`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub removed: Vec<RemovedBackup>,
+    pub kept_in_use: usize,
+    /// Backup dirs with unusable meta.json or a missing agy.exe.orig —
+    /// cannot be judged, so never deleted.
+    pub kept_unknown: Vec<String>,
+    pub freed_bytes: u64,
+    pub failed: Vec<String>,
+}
+
+/// Manual sweep (the `clean` command): journal paths + the default agy
+/// location as a lost-journal safety net.
+pub fn sweep(home: &Path) -> Result<Report, String> {
+    sweep_inner(
+        &home.join("backups"),
+        &home.join("journal.jsonl"),
+        &[],
+        true,
+        false,
+        &digests::file_sha256,
+    )
+}
+
+/// Auto-prune hook (runs after a successful patch/unpatch): journal paths +
+/// `pinned` only — no default-agy net, because the operation just touched
+/// its target and passes its fresh sha as a pin. The pin keeps the new
+/// backup even when the journal append itself failed. Best-effort: callers
+/// ignore `Err` so cleanup can never fail the host operation.
+pub fn prune_after(home: &Path, pinned: &[(&Path, &str)]) -> Result<Report, String> {
+    sweep_inner(
+        &home.join("backups"),
+        &home.join("journal.jsonl"),
+        pinned,
+        false,
+        false,
+        &digests::file_sha256,
+    )
+}
+
+/// The whole sweep with every dependency injected: `hash` is a test seam
+/// (the real one is [`digests::file_sha256`]), `dry` reports without
+/// deleting, `with_default` adds [`paths::agy_exe`] to the path set.
+fn sweep_inner(
+    backups_dir: &Path,
+    journal_path: &Path,
+    pinned: &[(&Path, &str)],
+    with_default: bool,
+    dry: bool,
+    hash: &dyn Fn(&Path) -> io::Result<String>,
+) -> Result<Report, String> {
+    let mut on_disk: HashSet<String> = HashSet::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    for (p, sha) in pinned {
+        on_disk.insert((*sha).to_string());
+        seen_paths.insert(p.to_string_lossy().to_lowercase());
+    }
+
+    // Paths whose current shas decide usefulness: every journal file, plus
+    // the default agy location when sweeping manually.
+    let mut candidates: Vec<String> = Vec::new();
+    for e in journal::read_all_at(journal_path) {
+        if !candidates.contains(&e.file) {
+            candidates.push(e.file);
+        }
+    }
+    if with_default && let Some(p) = paths::agy_exe() {
+        let s = p.to_string_lossy().into_owned();
+        if !candidates.contains(&s) {
+            candidates.push(s);
+        }
+    }
+
+    for file in &candidates {
+        let key = file.to_lowercase();
+        if seen_paths.contains(&key) {
+            continue;
+        }
+        let p = PathBuf::from(file);
+        if !p.is_file() {
+            continue; // missing files contribute nothing
+        }
+        match hash(&p) {
+            Ok(sha) => {
+                on_disk.insert(sha);
+                seen_paths.insert(key);
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!("cannot hash {file}: {e} — sweep aborted, nothing deleted"))
+            }
+        }
+    }
+
+    let mut report = Report::default();
+    let Ok(rd) = std::fs::read_dir(backups_dir) else {
+        return Ok(report); // no backups dir → nothing to do
+    };
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let patched = std::fs::read_to_string(dir.join("meta.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v["patched_sha"].as_str().map(String::from));
+        let Some(patched) = patched else {
+            report.kept_unknown.push(name);
+            continue;
+        };
+        let orig = dir.join("agy.exe.orig");
+        if !orig.is_file() {
+            report.kept_unknown.push(name);
+            continue;
+        }
+        if on_disk.contains(&patched) {
+            report.kept_in_use += 1;
+            continue;
+        }
+        let bytes = std::fs::metadata(&orig).map(|m| m.len()).unwrap_or(0);
+        report.removed.push(RemovedBackup { sha: name, bytes });
+    }
+
+    if dry {
+        report.freed_bytes = report.removed.iter().map(|r| r.bytes).sum();
+    } else {
+        for r in &report.removed {
+            match std::fs::remove_dir_all(backups_dir.join(&r.sha)) {
+                Ok(()) => report.freed_bytes += r.bytes,
+                Err(_) => report.failed.push(r.sha.clone()),
+            }
+        }
+        // Only actual removals count; failed deletions stay visible in `failed`.
+        report.removed.retain(|r| !report.failed.contains(&r.sha));
+    }
+    Ok(report)
+}
